@@ -10,7 +10,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
-<link rel="stylesheet" href="css/app.css?v=2.9.0">
+<link rel="stylesheet" href="css/app.css?v=2.9.1">
 </head>
 <body>
 <div id="app">
@@ -105,6 +105,7 @@
     <div class="openPad" id="openPad" data-fl="openPad" hidden>
       <button data-ot="door" title="Дверь" aria-label="Дверь"><svg viewBox="0 0 24 24"><path d="M3 20h4M17 20h4M7 20V8" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M7 8a12 12 0 0110 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="2 2"/></svg></button>
       <button data-ot="window" title="Окно" aria-label="Окно"><svg viewBox="0 0 24 24"><path d="M3 8h18M3 12h18M3 16h18M3 8v8M21 8v8" fill="none" stroke="currentColor" stroke-width="1.8"/></svg></button>
+      <button id="fsEdit" class="edl" title="Изменить форму комнаты" aria-label="Изменить форму"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M13 7l4 4" stroke="currentColor" stroke-width="2"/></svg><small>ПРАВКА</small></button>
       <button id="fsShape" class="edl" title="Строго по форме чертежа" aria-label="Форма"><svg viewBox="0 0 24 24"><path d="M4 6h10l6 6v6H4z" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round"/><circle cx="14" cy="6" r="1.8" fill="currentColor"/><circle cx="20" cy="12" r="1.8" fill="currentColor"/></svg><small>ФОРМА</small></button>
       <button id="fsSnap" class="edl" title="Привязка к углам и серединам" aria-label="Привязка"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg><small>ПРИВ</small></button>
       <button id="fsSnake" class="edl" title="Поворот плана по линии (змейка)" aria-label="Поворот"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 11-2.3-5.6M20 4v4h-4" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg><small>ПОВОР</small></button>
@@ -199,6 +200,7 @@
           <button id="mRedo" title="Повторить" aria-label="Повторить" hidden><svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5M20 9H10a6 6 0 000 12h3" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
           <button id="mPrev" title="Предыдущая стена" aria-label="Предыдущая"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
           <button id="mNext" title="Пропустить" aria-label="Пропустить"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          <button id="mEdit" class="edl" title="Изменить форму комнаты" aria-label="Изменить форму"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M13 7l4 4" stroke="currentColor" stroke-width="2"/></svg></button>
           <button id="mShape" class="edl" title="Строго по форме чертежа" aria-label="Строго по форме"><svg viewBox="0 0 24 24"><path d="M4 6h10l6 6v6H4z" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round"/><circle cx="14" cy="6" r="1.8" fill="currentColor"/><circle cx="20" cy="12" r="1.8" fill="currentColor"/></svg></button>
           <button id="mTurn" class="edl" title="Повернуть стену (угол)" aria-label="Угол"><svg viewBox="0 0 24 24"><path d="M4 20h16M4 20L16 8" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><path d="M11 20a7 7 0 00-2-5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></button>
           <button id="mMerge" title="Удалить поворот" aria-label="Удалить поворот"><svg viewBox="0 0 24 24"><path d="M3 15h6v-6h6v6h6" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="3 2"/><path d="M3 19h18" stroke="currentColor" stroke-width="2.4"/></svg></button>
@@ -462,6 +464,6 @@
 <div class="readyBar" id="readyBar" hidden><span>Файл готов: <b id="readyName"></b></span><button class="btn primary" id="readyGo">Отправить</button><button class="ic ghost" onclick="this.parentNode.hidden=true">✕</button></div>
 <div class="busy" id="busy" hidden><div class="spin"></div><span id="busyText">Загрузка…</span></div>
 
-<script type="module" src="js/app.js?v=2.9.0"></script>
+<script type="module" src="js/app.js?v=2.9.1"></script>
 </body>
 </html>

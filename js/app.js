@@ -1,10 +1,10 @@
-import { Disto } from './disto.js?v=2.9.0';
-import { DxfWriter } from './dxf.js?v=2.9.0';
-import { buildWalls, asBuilt } from './walls.js?v=2.9.0';
-import { canvasesToPdf } from './pdf.js?v=2.9.0';
-import { zipOne, zipMany } from './zip.js?v=2.9.0';
+import { Disto } from './disto.js?v=2.9.1';
+import { DxfWriter } from './dxf.js?v=2.9.1';
+import { buildWalls, asBuilt } from './walls.js?v=2.9.1';
+import { canvasesToPdf } from './pdf.js?v=2.9.1';
+import { zipOne, zipMany } from './zip.js?v=2.9.1';
 
-const VERSION = '2.9.0';
+const VERSION = '2.9.1';
 const EMPTY_PLAN = () => ({ name: 'Проект', unit: 'cm', blocks: [] });
 // если страница и скрипт из разных версий (кэш браузера) — недостающий элемент не роняет приложение
 const $missing = new Map();
@@ -117,7 +117,33 @@ function doRedo() {
     if (it && !it.closed) { S.draft.itemId = it.id; S.draft.pts = it.pts.slice(); S.draft.auto = false; } else S.draft = null;
   }
   if (S.skm && !S.items.find((i) => i.id === S.skm.id)) S.skm = null;
+  S.reCycle = null;
+  syncMeasureAfterHistory(S.undo[S.undo.length - 1], true);
   save(); draw(); refreshSheet(); toast('Повторено');
+}
+/** После отмены/повтора текущая стена — та, чей замер изменился */
+function syncMeasureAfterHistory(before, redo) {
+  const old = new Map(JSON.parse(before).map((i) => [i.id, i]));
+  for (const it of S.items) {
+    const o = old.get(it.id);
+    if (it.kind === 'seg' && it.block === S.block && it.floor === S.floor && (!o || o.value !== it.value)) {
+      const W = wallsOf(), sg = W.byKey.get(it.key);
+      if (S.tool === 'walls' && sg) {
+        S.session = true; S.reCycle = null;
+        let key = it.key;
+        if (redo) { const r = W.rooms.find((q) => q.no === sg.room); const i = r.segs.findIndex((q) => q.key === key); key = r.segs[(i + 1) % r.segs.length].key; }
+        selectSeg(key, true); return;
+      }
+    }
+    if (it.kind === 'sketch' && o && it.dirs && JSON.stringify(o.lens) !== JSON.stringify(it.lens)) {
+      const k = it.lens.findIndex((l, j) => l !== o.lens[j]);
+      if (k >= 0 && it.lens.length === o.lens.length) { S.skm = { id: it.id, i: redo ? (k + 1) % it.lens.length : k }; S.draft = null; return; }
+    }
+  }
+  // запись пропала совсем (отменили первый замер стены)
+  for (const o of old.values()) {
+    if (o.kind === 'seg' && o.block === S.block && o.floor === S.floor && !S.items.some((i) => i.id === o.id) && S.tool === 'walls' && wallsOf().byKey.get(o.key)) { S.session = true; selectSeg(o.key, true); return; }
+  }
 }
 function doUndo() {
   const s = S.undo.pop();
@@ -130,6 +156,8 @@ function doUndo() {
   else if (S.draft?.itemId) { const it = S.items.find((i) => i.id === S.draft.itemId); S.draft.pts = it.pts.slice(); }
   if (S.skm && !S.items.find((i) => i.id === S.skm.id)) S.skm = null;
   if (!S.items.find((i) => i.id === S.selId)) select(null);
+  S.reCycle = null; if (S.skm) S.skm.re = null;
+  syncMeasureAfterHistory(S.redo[S.redo.length - 1]);
   save(); draw(); refreshSheet();
   toast('Отменено');
 }
@@ -439,7 +467,7 @@ function drawShadow(c, b, v, pal) {
   }
   if (!b.blank) {
     const m = segMapFor(b.name, f);
-    for (const room of prepBlock(b).walls.rooms) {
+    for (const room of filterWalls(b, f).rooms) {
       if (!room.segs.some((q) => m.get(q.key)?.value != null)) continue;
       const ab = asBuilt(room, (q) => m.get(q.key), unitM(), shapeOpt());
       c.beginPath(); path(c, ab.pts, v); c.stroke();
@@ -1137,6 +1165,7 @@ function tap(p) {
     let sg = pickSeg(p.x, p.y);
     // нажали внутри комнаты (квартиры) — её ближайшая стена, сначала незамеренные
     if (!sg && hasDrawing()) sg = pickRoomWall(p.x, p.y);
+    S.reCycle = null;
     if (!sg) {
       if (S.session && S.selSeg) toast('Пауза. Нажмите на нужную комнату — замер продолжится там', true);
       selectSeg(null);
@@ -1390,12 +1419,17 @@ function skmRecord(meters) {
   if (!it) { S.skm = null; return false; }
   pushUndo();
   const i = S.skm.i;
+  if (it.lens[i] != null && S.skm.re == null) S.skm.re = i; // перемер — дальше подряд по кругу
   it.lens[i] = meters;
   if (it.rect && it.dirs.length === 4) { const o = (i + 2) % 4; if (it.lens[o] == null) it.dlens[o] = meters; } // квадрат остаётся квадратом
   rebuildSketch(it); save();
   const n = it.dirs.length;
   let next = -1;
-  for (let k = 1; k <= n; k++) { const j = (i + k) % n; if (it.lens[j] == null) { next = j; break; } }
+  if (S.skm.re != null) {
+    const j = (i + 1) % n; next = j === S.skm.re ? -1 : j;
+    if (next < 0) { S.skm.re = null; const e = it.lens.findIndex((l) => l == null); if (e >= 0) next = e; }
+  }
+  else for (let k = 1; k <= n; k++) { const j = (i + k) % n; if (it.lens[j] == null) { next = j; break; } }
   feedback(next < 0 ? 'done' : undefined); // последняя стена — сигнал «готово»
   if (next < 0) {
     toast(`Обмерено · S ${fmt(polyArea(it.pts) * unitM() * unitM())} м²` + (it.closed && it.gap >= 0.005 ? ` · невязка ${fmt(it.gap)} м` : ''));
@@ -1410,7 +1444,7 @@ function skmRecord(meters) {
 function skmGo(step) {
   const it = skmItem(); if (!it) return;
   const n = it.dirs.length;
-  S.skm.i = (S.skm.i + step + n) % n; S.viewFollow = true; draw();
+  S.skm.i = (S.skm.i + step + n) % n; S.skm.re = null; S.viewFollow = true; draw();
 }
 function skPrevDir(it, i) {
   if (i > 0) return it.dirs[i - 1];
@@ -1612,9 +1646,25 @@ function bindSheet() {
 }
 
 /* ---------- стены: обмер по отрезкам ---------- */
-function wallsOf(name = S.block) {
+/** Комнаты чертежа, которые на этом этаже заменены своей (редактируемой) формой */
+function replacedPis(block, floor) {
+  return new Set(S.items.filter((i) => i.kind === 'sketch' && i.block === block && i.floor === floor && i.replaces != null).map((i) => i.replaces));
+}
+function filterWalls(b, floor) {
+  const W = prepBlock(b).walls;
+  const rep = replacedPis(b.name, floor);
+  if (!rep.size) return W;
+  const P = prepBlock(b), ck = floor + '|' + [...rep].sort().join(',');
+  if (P._wf?.ck === ck) return P._wf.W;
+  const rooms = W.rooms.filter((r) => !rep.has(r.pi));
+  const segs = W.segs.filter((q) => !rep.has(+String(q.key).split(':')[0]));
+  const F = { ...W, rooms, segs, byKey: new Map(segs.map((q) => [q.key, q])) };
+  P._wf = { ck, W: F };
+  return F;
+}
+function wallsOf(name = S.block, floor = S.floor) {
   const b = S.plan.blocks.find((x) => x.name === name);
-  return b ? prepBlock(b).walls : { rooms: [], segs: [], byKey: new Map() };
+  return b ? filterWalls(b, floor) : { rooms: [], segs: [], byKey: new Map() };
 }
 function segItem(key, create, block = S.block, floor = S.floor) {
   let it = S.items.find((i) => i.kind === 'seg' && i.key === key && i.block === block && i.floor === floor);
@@ -1641,6 +1691,9 @@ function firstOpenSeg() {
 function recordSeg(key, meters, src) {
   pushUndo();
   const it = segItem(key, true);
+  const wasDone = it.value != null;
+  // перемер: дальше по кругу подряд (и замеренные тоже), пока не вернёмся к стене, с которой начали
+  if (wasDone && !S.reCycle) S.reCycle = { start: key };
   it.value = meters; it.src = src; it.mt = Date.now(); delete it.copied;
   if (!it.designManual) it.design = segInfo(it)?.len ?? it.design;
   const sg = segInfo(it);
@@ -1649,6 +1702,16 @@ function recordSeg(key, meters, src) {
   const roomW = sg ? wallsOf().rooms.find((r) => r.no === sg.room) : null;
   const mm = floorSegMap();
   const roomDone = roomW && roomW.segs.every((q) => isDone(mm.get(q.key)));
+  if (S.reCycle && roomW) {
+    const i = roomW.segs.findIndex((q) => q.key === key);
+    const nx = roomW.segs[(i + 1) % roomW.segs.length];
+    save();
+    if (!nx || nx.key === S.reCycle.start) {
+      S.reCycle = null; feedback('done'); toast(`Комната ${sg.room} перемерена ✓`, true);
+      if (S.settings.autoNext) gotoSeg(1, true); else { refreshSheet(); draw(); }
+    } else { feedback(); selectSeg(nx.key, true); }
+    return;
+  }
   feedback(roomDone ? 'done' : undefined);
   if (roomDone) toast(`Комната ${sg.room} обмерена ✓ Стен: ${roomW.segs.length}`, true);
   save();
@@ -1670,21 +1733,26 @@ function selectSeg(key, noZoom) {
   }
   draw();
 }
+/** Комната вне экрана → сдвинуть (и при необходимости уменьшить) так, чтобы она была видна.
+ *  Если комната уже видна — вид не трогаем: экран остаётся там, где мерили. Учитывает поворот плана. */
 function fitRoom(room) {
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (const s of room.segs) for (const [x, y] of [[s.ax, s.ay], [s.bx, s.by]]) {
-    x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
-  }
   const v = V();
   const sheetH = $('sheet').hidden ? 0 : $('sheet').offsetHeight;
-  const Wd = cv.clientWidth, top = 60, H = Math.max(160, cv.clientHeight - sheetH - top - 20);
-  const sc = Math.min((Wd - 90) / (x1 - x0 || 1), (H - 50) / (y1 - y0 || 1));
-  // не мельчить сильнее, чем уже есть, если комната и так крупная
-  const rw = (x1 - x0) * v.s, rh = (y1 - y0) * v.s;
-  if (rw > Wd * 0.45 && rh > H * 0.45 && rw < Wd && rh < H) return;
-  v.s = sc;
-  v.ox = Wd / 2 - ((x0 + x1) / 2) * sc;
-  v.oy = top + H / 2 + ((y0 + y1) / 2) * sc;
+  const Wd = cv.clientWidth, top = 60, bot = cv.clientHeight - sheetH - 20, H = Math.max(160, bot - top);
+  const box = () => {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const q of room.segs) for (const p of [w2s(q.ax, q.ay, v), w2s(q.bx, q.by, v)]) {
+      x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y);
+    }
+    return { x0, y0, x1, y1 };
+  };
+  let b = box();
+  if (b.x0 >= 10 && b.x1 <= Wd - 10 && b.y0 >= top - 10 && b.y1 <= bot) return; // видна — не двигаем
+  const k = Math.min((Wd - 60) / (b.x1 - b.x0 || 1), (H - 30) / (b.y1 - b.y0 || 1));
+  const c = screenToWorld((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, v);
+  if (k < 1) v.s *= k; // уменьшаем только если не помещается
+  placeWorldAt(v, c.x, c.y, Wd / 2, top + H / 2);
+  v.snakeDone = null;
 }
 function gotoSeg(dir, onlyOpen, silent) {
   const W = wallsOf();
@@ -1727,9 +1795,10 @@ function ensureVisible(sg) {
   const a = w2s((sg.ax + sg.bx) / 2, (sg.ay + sg.by) / 2, v);
   const sheetH = $('sheet').hidden ? 0 : $('sheet').offsetHeight;
   const W = cv.clientWidth, H = cv.clientHeight - sheetH;
-  if (a.x < 40 || a.x > W - 40 || a.y < 70 || a.y > H - 30) {
-    v.ox += W / 2 - a.x; v.oy += Math.max(120, H / 2) - a.y;
-  }
+  // сдвиг ровно настолько, чтобы стена вошла в экран, — без прыжков в центр
+  const dx = a.x < 40 ? 40 - a.x : a.x > W - 40 ? W - 40 - a.x : 0;
+  const dy = a.y < 70 ? 70 - a.y : a.y > H - 30 ? H - 30 - a.y : 0;
+  if (dx || dy) { v.ox += dx + Math.sign(dx) * 60; v.oy += dy + Math.sign(dy) * 60; }
 }
 /** Нажатие внутри замкнутой комнаты чертежа → стена этой комнаты, ближайшая к пальцу (незамеренные — в приоритете) */
 function pickRoomWall(sx, sy) {
@@ -1779,8 +1848,8 @@ function slopeHandle() {
 }
 function gapClass(g) { return g == null ? null : g < 0.01 ? 'ok' : g < 0.05 ? 'warn' : 'bad'; }
 function drawWalls(c, b, v, pal, opts = {}) {
-  const W = prepBlock(b).walls;
   const floor = opts.floor ?? S.floor;
+  const W = filterWalls(b, floor);
   const m = segMapFor(b.name, floor);
   const showMode = S.tool === 'walls' || opts.export;
   if (!showMode && !m.size) return;
@@ -2423,7 +2492,7 @@ function syncMbar() {
   $('dpad').hidden = true;
   if (!mode) return;
   const isW = mode === 'walls';
-  for (const id of ['mPrev', 'mNext', 'mMerge', 'mMore', 'mShape', 'mTurn']) $(id).hidden = !isW;
+  for (const id of ['mPrev', 'mNext', 'mMerge', 'mMore', 'mShape', 'mTurn', 'mEdit']) $(id).hidden = !isW;
   $('mShape').classList.toggle('on', !!S.settings.shapeLock);
   $('mTurn').classList.toggle('on', !!S.turnArm);
   $('mClose').hidden = true;
@@ -2463,6 +2532,7 @@ function bindMbar() {
   $('mUndo').onclick = () => (S.tool === 'sketch' && S.draft ? sketchUndo() : doUndo());
   $('mRedo').onclick = doRedo;
   $('mTurn').onclick = () => $('btnTurn').click();
+  $('mEdit').onclick = $('fsEdit').onclick = editRoomShape;
   $('mShape').onclick = $('fsShape').onclick = () => {
     S.settings.shapeLock = !S.settings.shapeLock; save(); syncMbar(); syncOpenPad(); draw();
     toast(S.settings.shapeLock ? 'Строго по форме: стены доводятся до соседней линии чертежа, без невязки' : 'Форма выключена: стены по замеру, невязка видна', true);
@@ -2592,7 +2662,7 @@ function roomContours(block, floor) {
   const b = S.plan.blocks.find((x) => x.name === block);
   if (b && !b.blank) {
     const m = segMapFor(block, floor);
-    for (const room of prepBlock(b).walls.rooms) {
+    for (const room of filterWalls(b, floor).rooms) {
       if (!room.closed || !room.segs.some((q) => m.get(q.key)?.value != null)) continue;
       out.push(asBuilt(room, (q) => m.get(q.key), unitM(), shapeOpt()).pts);
     }
@@ -2912,6 +2982,7 @@ function syncOpenPad() {
   $('btnTurn').classList.toggle('on', !!S.turnArm);
   $('fsShape').classList.toggle('on', !!S.settings.shapeLock);
   $('fsShape').hidden = !(S.tool === 'walls' && hasDrawing());
+  $('fsEdit').hidden = !(S.tool === 'walls' && S.selSeg);
 }
 /** Направление текущей линии/стены (градусы) — для поворота плана */
 function currentDir() {
@@ -2998,7 +3069,18 @@ function stepRotation() {
     const d = currentDir(); if (d == null && !focusMode) return false;
     if (d != null) { target = ((d - 90) * Math.PI) / 180; head = currentHead(); }
   } else target = baseRot(); // без «змейки» — поворот кнопкой «90°»
-  const ln = focusMode ? currentLine() : null;
+  let ln = focusMode ? currentLine() : null;
+  if (ln && !S.settings.rotate && (S.skm || (S.tool === 'walls' && S.session))) {
+    // замер: экран остаётся на месте; только если линия ушла за край — мягко подвинуть
+    const a = w2s(ln.a.x, ln.a.y, v), b = w2s(ln.b.x, ln.b.y, v);
+    const inside = (p) => p.x > 20 && p.x < W - 20 && p.y > 60 && p.y < H - 20;
+    if (inside(a) && inside(b)) ln = null;
+    else {
+      const len = Math.hypot(b.x - a.x, b.y - a.y);
+      if (len < Math.min(W, H) * 0.85) tS = v.s; // помещается — масштаб не меняем
+      else tS = v.s * (Math.min(W, H) * 0.6) / len;
+    }
+  }
   if (ln) {
     const len = Math.hypot(ln.b.x - ln.a.x, ln.b.y - ln.a.y);
     if (len > 1e-9) tS = Math.max(0.02, Math.min(1e4, (Math.min(W, H) * 0.42) / len)); // линия ≈ 42% экрана
@@ -3420,7 +3502,7 @@ function buildDxf(allFloors) {
 /** Сводка по комнатам этажа */
 function roomRows(floor = S.floor) {
   const m = segMapFor(S.block, floor);
-  const W = wallsOf();
+  const W = wallsOf(S.block, floor);
   const rows = W.rooms.map((room) => {
     const any = room.segs.some((s) => m.get(s.key)?.value != null);
     const ab = any ? asBuilt(room, (s) => m.get(s.key), unitM(), shapeOpt()) : null;
@@ -3445,7 +3527,7 @@ function todayRu() { const d = new Date(); return `${String(d.getDate()).padStar
 function floorModel(floor, block = S.block) {
   const b = S.plan.blocks.find((x) => x.name === block);
   const P = prepBlock(b);
-  const W = P.walls;
+  const W = filterWalls(b, floor);
   const m = segMapFor(block, floor);
   const roomByPi = new Map(W.rooms.map((r) => [r.pi, r]));
   const contours = [];
@@ -3861,7 +3943,7 @@ async function loadPlanFile(file) {
     if (/\.json$/i.test(file.name)) plan = JSON.parse(await file.text());
     else {
       busy(true, 'Загрузка модуля DWG (один раз, ~8 МБ)…');
-      const { parseCadFile } = await import('./cad.js?v=2.9.0');
+      const { parseCadFile } = await import('./cad.js?v=2.9.1');
       busy(true, 'Разбор чертежа и поиск блоков…');
       plan = await parseCadFile(await file.arrayBuffer(), file.name, BASE);
     }
@@ -4141,6 +4223,30 @@ function drawTurnTip(c, v, pal) {
   c.restore();
 }
 /** Повернуть последнюю линию к точке экрана (шаг 5°) */
+/** «Изменить форму»: комната чертежа становится своей редактируемой формой (замеры сохраняются) */
+function editRoomShape() {
+  if (S.tool !== 'walls' || !S.selSeg) { toast('Сначала нажмите на стену комнаты', true); return; }
+  const W = wallsOf(), sg = W.byKey.get(S.selSeg); if (!sg) return;
+  const room = W.rooms.find((r) => r.no === sg.room); if (!room) return;
+  const ab = roomAsBuilt(room), m = floorSegMap();
+  pushUndo();
+  const sp = ab.segPts;
+  const it = { id: uid(), kind: 'sketch', start: [sp[0].sx, sp[0].sy], dirs: [], lens: [], dlens: [], block: S.block, floor: S.floor, t: Date.now(), replaces: room.pi, roomNo: room.no, closed: !!room.closed };
+  for (const q of sp) {
+    it.dirs.push((Math.atan2(q.ey - q.sy, q.ex - q.sx) * 180) / Math.PI);
+    it.dlens.push(Math.hypot(q.ex - q.sx, q.ey - q.sy) * unitM());
+    const v = m.get(q.seg.key)?.value;
+    it.lens.push(v != null ? v : null);
+  }
+  rebuildSketch(it);
+  S.items.push(it);
+  const k = Math.max(0, sp.findIndex((q) => q.seg.key === sg.key));
+  S.session = false; S.selSeg = null; S.turnArm = false;
+  S.tool = 'sketch'; syncToolUI();
+  startSkm(it, k);
+  save(); draw();
+  toast(`Комната ${room.no} теперь своя форма: ＋ добавить линию, корзина, ⇄, «угол». Замеры сохранены`, true);
+}
 /** Стена чертежа, которую сейчас меряем — для «угла» */
 function wallTurnTarget() {
   if (S.tool !== 'walls' || !S.selSeg) return null;
@@ -4476,6 +4582,6 @@ async function init() {
     $('homeTip').hidden = false;
     $('homeTipClose').onclick = () => { $('homeTip').hidden = true; try { localStorage.setItem('tipHome', '1'); } catch (e) { /* */ } };
   }
-  window.__app = { S, onMeasure, draw, w2s: (x, y) => w2s(x, y), sketchSegs, GYRO, wallsOf, segItem, roomAsBuilt }; // для отладки
+  window.__app = { S, onMeasure, draw, w2s: (x, y) => w2s(x, y), sketchSegs, GYRO, wallsOf, segItem, roomAsBuilt, selectSeg, doUndo, doRedo, V, editRoomShape }; // для отладки
 }
 init();
