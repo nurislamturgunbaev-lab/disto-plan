@@ -1,10 +1,10 @@
-import { Disto } from './disto.js?v=2.8.2';
-import { DxfWriter } from './dxf.js?v=2.8.2';
-import { buildWalls, asBuilt } from './walls.js?v=2.8.2';
-import { canvasesToPdf } from './pdf.js?v=2.8.2';
-import { zipOne, zipMany } from './zip.js?v=2.8.2';
+import { Disto } from './disto.js?v=2.9.0';
+import { DxfWriter } from './dxf.js?v=2.9.0';
+import { buildWalls, asBuilt } from './walls.js?v=2.9.0';
+import { canvasesToPdf } from './pdf.js?v=2.9.0';
+import { zipOne, zipMany } from './zip.js?v=2.9.0';
 
-const VERSION = '2.8.2';
+const VERSION = '2.9.0';
 const EMPTY_PLAN = () => ({ name: 'Проект', unit: 'cm', blocks: [] });
 // если страница и скрипт из разных версий (кэш браузера) — недостающий элемент не роняет приложение
 const $missing = new Map();
@@ -3861,7 +3861,7 @@ async function loadPlanFile(file) {
     if (/\.json$/i.test(file.name)) plan = JSON.parse(await file.text());
     else {
       busy(true, 'Загрузка модуля DWG (один раз, ~8 МБ)…');
-      const { parseCadFile } = await import('./cad.js?v=2.8.2');
+      const { parseCadFile } = await import('./cad.js?v=2.9.0');
       busy(true, 'Разбор чертежа и поиск блоков…');
       plan = await parseCadFile(await file.arrayBuffer(), file.name, BASE);
     }
@@ -3894,7 +3894,68 @@ function setPlan(plan) {
   if (!plan.blocks.find((b) => b.name === S.block)) S.block = plan.blocks[0]?.name ?? null;
   renderBlocks(); renderPlanInfo(); draw();
 }
+/* ---------- чертежи в меню: проекты и их блоки ---------- */
+const BUILTIN = [{ title: 'Чертеж план1', file: 'plans/plan1.dxf', blocks: ['А', 'Б', 'В', 'Г'] }];
+/** Загруженные чертежи, сгруппированные по названию: [{title, blocks:[b]}] */
+function drawingGroups() {
+  const g = new Map();
+  for (const b of S.plan.blocks) {
+    if (!b.drawing) continue;
+    const t = b.title || 'Чертёж';
+    if (!g.has(t)) g.set(t, []);
+    g.get(t).push(b);
+  }
+  return [...g.entries()].map(([title, blocks]) => ({ title, blocks }));
+}
+async function openBuiltin(pr, label) {
+  const have = () => S.plan.blocks.find((b) => b.drawing && b.title === pr.title && b.blockLabel === label);
+  if (!have()) {
+    try {
+      busy(true, 'Загрузка чертежа…');
+      const r = await fetch(new URL(pr.file, BASE));
+      if (!r.ok) throw new Error('файл чертежа не найден');
+      await loadPlanFile(new File([await r.blob()], pr.title + '.dxf'));
+    } catch (e) { busy(false); notice('Не удалось открыть: ' + (e.message || e)); return; }
+  }
+  const b = have();
+  if (b) { setBlock(b.name); renderBlocks(); $('menuModal').hidden = true; toast(`${pr.title} · блок ${label}`, true); }
+}
+async function deleteDrawing(title) {
+  const bl = S.plan.blocks.filter((b) => b.drawing && b.title === title);
+  const names = new Set(bl.map((b) => b.name));
+  const n = S.items.filter((i) => names.has(i.block)).length;
+  if (!(await ask(`Удалить чертёж «${title}» (${bl.length} бл.)` + (n ? ` и ${n} замеров на нём?` : '?'), 'Удалить', true))) return;
+  pushUndo();
+  S.plan.blocks = S.plan.blocks.filter((b) => !names.has(b.name));
+  S.items = S.items.filter((i) => !names.has(i.block));
+  if (names.has(S.block)) setBlock(S.plan.blocks[0]?.name || null);
+  await DB.set('plan', stripPrep(S.plan)); save(); renderBlocks(); renderPlanInfo(); draw();
+}
+function renderProjects() {
+  const box = $('projList'); if (!box) return;
+  box.innerHTML = '';
+  const groups = drawingGroups();
+  const card = (title, sub, chips, onDel) => {
+    const c = document.createElement('div'); c.className = 'projCard';
+    c.innerHTML = `<div class="projHead"><b>${title}</b><small>${sub}</small></div><div class="projChips"></div>`;
+    const ch = c.querySelector('.projChips');
+    for (const [label, on, act] of chips) {
+      const btn = document.createElement('button'); btn.className = 'projChip' + (on ? ' on' : '');
+      btn.innerHTML = `<small>Блок</small>${label}`; btn.onclick = act; ch.appendChild(btn);
+    }
+    if (onDel) { const d = document.createElement('button'); d.className = 'projDel'; d.title = 'Удалить чертёж'; d.textContent = '✕'; d.onclick = onDel; c.querySelector('.projHead').appendChild(d); }
+    box.appendChild(c);
+  };
+  for (const pr of BUILTIN) {
+    if (groups.some((g) => g.title === pr.title)) continue;
+    card(pr.title, 'встроенный · нажмите на блок, чтобы открыть', pr.blocks.map((l) => [l, false, () => openBuiltin(pr, l)]));
+  }
+  for (const g of groups) {
+    card(g.title, `${g.blocks.length} бл. · сохранён в телефоне`, g.blocks.map((b) => [b.blockLabel || b.name, b.name === S.block, () => { setBlock(b.name); renderBlocks(); $('menuModal').hidden = true; }]), () => deleteDrawing(g.title));
+  }
+}
 function renderPlanInfo() {
+  renderProjects();
   $('planInfo').textContent = S.plan.blocks.length ? `Листов: ${S.plan.blocks.length}` : 'Листов пока нет — нажмите «+» вверху.';
   const el = $('blockNames');
   el.innerHTML = S.plan.blocks.length ? '<p class="muted small">Наименование и блок можно изменить:</p>' : '';
@@ -4259,10 +4320,7 @@ function bindMenu() {
   $('areasPdf').onclick = () => shareKind('tg', 'share');
   $('areasPdfSave').onclick = () => shareKind('pdf', 'save');
   $('filePlan').onchange = (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) loadPlanFile(f); };
-  if ($('btnDefaultPlan')) $('btnDefaultPlan').onclick = async () => {
-    if (!(await ask('Вернуть встроенный план (блоки А, Б, В, Г)? Замеры сохранятся.', 'Вернуть'))) return;
-    $('menuModal').hidden = true;
-  };
+  $('btnSavePlans').onclick = () => $('btnBackup').click();
   for (const [id, key] of [['setObj', 'objName']]) {
     $(id).value = S.settings[key] || '';
     $(id).oninput = (e) => { S.settings[key] = e.target.value.trim(); save(); };

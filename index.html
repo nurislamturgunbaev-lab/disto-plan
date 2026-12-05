@@ -10,7 +10,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
-<link rel="stylesheet" href="css/app.css?v=2.8.2">
+<link rel="stylesheet" href="css/app.css?v=2.9.0">
 </head>
 <body>
 <div id="app">
@@ -257,12 +257,14 @@
       <button id="btnClearFloor"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Очистить этаж</span></button>
       <button id="btnShare"><svg viewBox="0 0 24 24"><path d="M21 3L3 10l7 3 3 7z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M10 13l11-10" stroke="currentColor" stroke-width="2"/></svg><span>Отправить</span></button>
     </div>
-    <h3>План</h3>
-    <p class="muted" id="planInfo"></p>
-    <div class="row wrap">
-      <label class="btn primary file">Загрузить план DWG / DXF<input type="file" id="filePlan" accept=".dwg,.dxf,.json" hidden></label>
-      <button class="btn" id="btnDefaultPlan">Вернуть встроенный план</button>
+    <h3>Чертежи</h3>
+    <p class="muted small">Нажмите на блок — откроется его чертёж. Всё сохраняется в телефоне само.</p>
+    <div id="projList" class="projList"></div>
+    <div class="row wrap projBtns">
+      <label class="btn primary file">＋ Загрузить чертёж DWG / DXF<input type="file" id="filePlan" accept=".dwg,.dxf,.json" hidden></label>
+      <button class="btn" id="btnSavePlans">Сохранить чертежи и замеры (файл)</button>
     </div>
+    <p class="muted" id="planInfo"></p>
     <div id="blockNames"></div>
 
     <h3>Чертёж</h3>
@@ -460,6 +462,6 @@
 <div class="readyBar" id="readyBar" hidden><span>Файл готов: <b id="readyName"></b></span><button class="btn primary" id="readyGo">Отправить</button><button class="ic ghost" onclick="this.parentNode.hidden=true">✕</button></div>
 <div class="busy" id="busy" hidden><div class="spin"></div><span id="busyText">Загрузка…</span></div>
 
-<script type="module" src="js/app.js?v=2.8.2"></script>
+<script type="module" src="js/app.js?v=2.9.0"></script>
 </body>
 </html>
