@@ -4,7 +4,7 @@ import { buildWalls, asBuilt } from './walls.js';
 import { canvasesToPdf } from './pdf.js';
 import { zipOne, zipMany } from './zip.js';
 
-const VERSION = '2.8.0';
+const VERSION = '2.8.1';
 const EMPTY_PLAN = () => ({ name: 'Проект', unit: 'cm', blocks: [] });
 const $ = (id) => document.getElementById(id);
 const BASE = new URL('../', import.meta.url).href;
@@ -229,8 +229,10 @@ function onMeasure(meters, src) {
 let actx = null;
 /** Вибрация: Android — navigator.vibrate; iPhone (iOS 18+) — «тактильный» переключатель */
 let hapticEl = null;
-function vibrate() {
-  try { if (navigator.vibrate && navigator.vibrate(60)) return; } catch (e) { /* */ }
+function vibrate(pattern = 60) {
+  try { if (navigator.vibrate && navigator.vibrate(pattern)) return; } catch (e) { /* */ }
+  // iPhone: нет рисунка вибрации — для «готово» три коротких толчка подряд
+  if (Array.isArray(pattern)) { let t = 0; for (let i = 0; i < pattern.length; i += 2) { setTimeout(() => vibrate(), t); t += (pattern[i] || 0) + (pattern[i + 1] || 0); } return; }
   try {
     if (!hapticEl) {
       hapticEl = document.createElement('label');
@@ -241,9 +243,23 @@ function vibrate() {
     hapticEl.click();
   } catch (e) { /* */ }
 }
-function feedback() {
-  if (S.settings.vibro !== false) vibrate();
+/** Обычный замер — один короткий сигнал; kind 'done' (комната обмерена) — «готово»: три толчка и три восходящих звука */
+function feedback(kind) {
+  const done = kind === 'done';
+  if (S.settings.vibro !== false) vibrate(done ? [90, 70, 90, 70, 220] : 60);
   if (S.settings.sound === false) return;
+  if (done) {
+    try {
+      actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+      [880, 1175, 1568].forEach((f, i) => {
+        const o = actx.createOscillator(), g = actx.createGain(), t0 = actx.currentTime + i * 0.13;
+        o.type = 'triangle'; o.frequency.value = f;
+        g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(0.12, t0 + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t0 + (i === 2 ? 0.35 : 0.12));
+        o.connect(g); g.connect(actx.destination); o.start(t0); o.stop(t0 + 0.4);
+      });
+    } catch (e) { /* */ }
+    return;
+  }
   try {
     actx = actx || new (window.AudioContext || window.webkitAudioContext)();
     const o = actx.createOscillator(), g = actx.createGain();
@@ -1374,10 +1390,11 @@ function skmRecord(meters) {
   const i = S.skm.i;
   it.lens[i] = meters;
   if (it.rect && it.dirs.length === 4) { const o = (i + 2) % 4; if (it.lens[o] == null) it.dlens[o] = meters; } // квадрат остаётся квадратом
-  rebuildSketch(it); save(); feedback();
+  rebuildSketch(it); save();
   const n = it.dirs.length;
   let next = -1;
   for (let k = 1; k <= n; k++) { const j = (i + k) % n; if (it.lens[j] == null) { next = j; break; } }
+  feedback(next < 0 ? 'done' : undefined); // последняя стена — сигнал «готово»
   if (next < 0) {
     toast(`Обмерено · S ${fmt(polyArea(it.pts) * unitM() * unitM())} м²` + (it.closed && it.gap >= 0.005 ? ` · невязка ${fmt(it.gap)} м` : ''));
     // скопированный этаж: сразу к следующей комнате, где ещё нет замеров
@@ -1627,7 +1644,11 @@ function recordSeg(key, meters, src) {
   const sg = segInfo(it);
   const d = it.design != null ? ` (${fmtSigned(meters - it.design)})` : '';
   toast(`Комната ${sg?.room} · стена ${sg?.wall}: ${fmt(meters)} м${d}`);
-  feedback();
+  const roomW = sg ? wallsOf().rooms.find((r) => r.no === sg.room) : null;
+  const mm = floorSegMap();
+  const roomDone = roomW && roomW.segs.every((q) => isDone(mm.get(q.key)));
+  feedback(roomDone ? 'done' : undefined);
+  if (roomDone) toast(`Комната ${sg.room} обмерена ✓ Стен: ${roomW.segs.length}`, true);
   save();
   if (S.settings.autoNext) { gotoSeg(1, true); maybeAskTurn(); }
   else { refreshSheet(); draw(); }
@@ -1924,6 +1945,14 @@ function updateProgress() {
   const rooms = wallsOf().rooms;
   const rdone = rooms.filter((r) => r.segs.every((s) => isDone(m.get(s.key)))).length;
   el.hidden = false;
+  // во время замера — только стены текущей комнаты: «Комната 4 · стена 5 из 20 · замерено 4/20»
+  const sg = S.session && S.selSeg ? wallsOf().byKey.get(S.selSeg) : null;
+  const room = sg ? rooms.find((r) => r.no === sg.room) : null;
+  if (room) {
+    const rd = room.segs.filter((q) => isDone(m.get(q.key))).length, n = room.segs.length;
+    el.innerHTML = `<span class="rec">● ЗАМЕР</span> Комната <b>${room.no}</b> · стена <b>${sg.wall}</b> из ${n} · замерено <b>${rd}</b>/${n}<i style="width:${(rd / n) * 100}%"></i>`;
+    return;
+  }
   el.innerHTML = (S.session ? '<span class="rec">● ЗАМЕР</span> ' : '') + `<b>${done}</b>/${segs.length} стен · <b>${rdone}</b>/${rooms.length} комн.<i style="width:${(done / segs.length) * 100}%"></i>`;
 }
 
