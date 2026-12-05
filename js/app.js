@@ -1,12 +1,14 @@
-import { Disto } from './disto.js';
-import { DxfWriter } from './dxf.js';
-import { buildWalls, asBuilt } from './walls.js';
-import { canvasesToPdf } from './pdf.js';
-import { zipOne, zipMany } from './zip.js';
+import { Disto } from './disto.js?v=2.8.2';
+import { DxfWriter } from './dxf.js?v=2.8.2';
+import { buildWalls, asBuilt } from './walls.js?v=2.8.2';
+import { canvasesToPdf } from './pdf.js?v=2.8.2';
+import { zipOne, zipMany } from './zip.js?v=2.8.2';
 
-const VERSION = '2.8.1';
+const VERSION = '2.8.2';
 const EMPTY_PLAN = () => ({ name: 'Проект', unit: 'cm', blocks: [] });
-const $ = (id) => document.getElementById(id);
+// если страница и скрипт из разных версий (кэш браузера) — недостающий элемент не роняет приложение
+const $missing = new Map();
+const $ = (id) => document.getElementById(id) || $missing.get(id) || ($missing.set(id, document.createElement('div')), $missing.get(id));
 const BASE = new URL('../', import.meta.url).href;
 
 /* ---------- форматирование: метры, 2 знака, запятая ---------- */
@@ -384,7 +386,7 @@ function drawPlan(c, b, v, pal, opts = {}) {
   if (!P.polys.length || !S.settings.layers.drawing) return;
   c.save();
   // на экране чертёж бледный (фон); замеренные стены поверх — яркие
-  c.globalAlpha = opts.alpha ?? 0.28;
+  c.globalAlpha = opts.alpha ?? 0.45;
   c.lineJoin = 'round'; c.lineCap = 'round';
   c.strokeStyle = RED;
   c.lineWidth = 1.2 * lw;
@@ -3859,7 +3861,7 @@ async function loadPlanFile(file) {
     if (/\.json$/i.test(file.name)) plan = JSON.parse(await file.text());
     else {
       busy(true, 'Загрузка модуля DWG (один раз, ~8 МБ)…');
-      const { parseCadFile } = await import('./cad.js');
+      const { parseCadFile } = await import('./cad.js?v=2.8.2');
       busy(true, 'Разбор чертежа и поиск блоков…');
       plan = await parseCadFile(await file.arrayBuffer(), file.name, BASE);
     }
