@@ -1,10 +1,10 @@
-import { Disto } from './disto.js?v=2.9.1';
-import { DxfWriter } from './dxf.js?v=2.9.1';
-import { buildWalls, asBuilt } from './walls.js?v=2.9.1';
-import { canvasesToPdf } from './pdf.js?v=2.9.1';
-import { zipOne, zipMany } from './zip.js?v=2.9.1';
+import { Disto } from './disto.js?v=2.9.2';
+import { DxfWriter } from './dxf.js?v=2.9.2';
+import { buildWalls, asBuilt } from './walls.js?v=2.9.2';
+import { canvasesToPdf } from './pdf.js?v=2.9.2';
+import { zipOne, zipMany } from './zip.js?v=2.9.2';
 
-const VERSION = '2.9.1';
+const VERSION = '2.9.2';
 const EMPTY_PLAN = () => ({ name: 'Проект', unit: 'cm', blocks: [] });
 // если страница и скрипт из разных версий (кэш браузера) — недостающий элемент не роняет приложение
 const $missing = new Map();
@@ -3363,6 +3363,25 @@ function offerShare(file) {
 }
 /** Имя файла без пробелов и спецсимволов: «ЖК_блок_А_этаж_16_…» */
 const safeName = (t) => String(t).replace(/\s*·\s*/g, '_').replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '');
+/** Файл проекта этой программы: чертежи + все замеры + настройки. Открывается кнопкой «Открыть проект» — и можно продолжать */
+function projectBlob() {
+  return new Blob([JSON.stringify({ app: 'disto-plan', kind: 'project', v: VERSION, saved: Date.now(), cur: { block: S.block, floor: S.floor },
+    items: S.items, settings: S.settings, plan: stripPrep(S.plan) })], { type: 'application/json' });
+}
+const projectName = () => safeName(`Проект_${S.settings.objName || (blk()?.title) || sheetHeader() || 'замер'}_${stamp()}`) + '.json';
+const projectFile = () => new File([projectBlob()], projectName(), { type: 'application/json' });
+/** Открыть файл проекта (заменяет текущие данные; можно вернуть «Отменить») */
+async function openProject(d) {
+  if (!Array.isArray(d.items)) throw new Error('нет замеров');
+  const nb = d.plan?.blocks?.length || 0;
+  if (!(await ask(`Открыть проект?\nЧертежей: ${nb}, элементов и замеров: ${d.items.length}.\nТекущие данные в программе будут заменены (вернуть — кнопкой «Отменить»).`, 'Открыть'))) return false;
+  pushUndo(); S.items = d.items; if (d.settings) Object.assign(S.settings, d.settings);
+  S.session = false; S.selSeg = null; S.skm = null; S.draft = null;
+  if (d.plan?.blocks) { setPlan(d.plan); await DB.set('plan', stripPrep(S.plan)); }
+  if (d.cur && S.plan.blocks.some((b) => b.name === d.cur.block)) { S.block = d.cur.block; renderBlocks(); if (d.cur.floor != null) setFloor(d.cur.floor); }
+  save(); draw(); refreshSheet(); toast('Проект открыт — можно продолжать', true); $('menuModal').hidden = true;
+  return true;
+}
 const fileBase = (floorTxt) => safeName(`${sheetHeader()}_${floorTxt}_${stamp()}`);
 
 function buildCsv() {
@@ -3812,7 +3831,7 @@ async function buildReportZip() {
     listScope = 'all';
     files.push({ name: `Замеры_${st}.csv`, blob: buildCsv() });
   } finally { S.block = keepB; listScope = keepScope; }
-  files.push({ name: `Копия_данных_${st}.json`, blob: new Blob([JSON.stringify({ app: 'disto-plan', v: VERSION, items: S.items, settings: S.settings, plan: stripPrep(S.plan) })], { type: 'application/json' }) });
+  files.push({ name: projectName(), blob: projectBlob() });
   return zipMany(files);
 }
 function canvasBlob(c, type = 'image/png') { return new Promise((r) => c.toBlob(r, type)); }
@@ -3868,8 +3887,7 @@ async function shareKindInner(kind, mode) {
     else if (kind === 'csv') { blob = buildCsv(); name = `Замеры_${stamp()}.csv`; }
     else if (kind === 'png') { blob = await canvasBlob(renderPlanCanvas(S.floor)); name = fileBase('этаж_' + S.floor) + '.png'; }
     else if (kind === 'json') {
-      blob = new Blob([JSON.stringify({ app: 'disto-plan', v: VERSION, items: S.items, settings: S.settings, plan: stripPrep(S.plan) })], { type: 'application/json' });
-      name = `Копия_замеров_${stamp()}.json`;
+      blob = projectBlob(); name = projectName();
     }
   } finally { busy(false); }
   if (kind !== 'json') addDoc(name, blob);
@@ -3890,6 +3908,7 @@ async function shareBundle(scope = 'floor', mode = 'share') {
       files.push(new File([buildPdf(false)], fileBase('этаж_' + S.floor) + '.pdf', { type: 'application/pdf' }));
       files.push(new File([buildDxf(false)], fileBase('этаж_' + S.floor + '_мм') + '.dxf', { type: 'application/dxf' }));
     }
+    files.push(projectFile()); // файл программы — открыть позже и продолжить
   } finally { busy(false); }
   for (const f of files) addDoc(f.name, f);
   if (mode === 'save') { for (const f of files) await deliver(f.name, f, 'save'); return; }
@@ -3915,7 +3934,7 @@ function openShare() {
   const all = document.querySelector('.shareItem[data-kind=dxfall]');
   all.disabled = fl.length <= 1; all.classList.toggle('off', fl.length <= 1);
   $('sendFloorT').textContent = `Отправить этаж ${S.floor}`;
-  $('sendAllSub').textContent = fl.length > 1 ? `PDF и DXF — этажи ${fl.slice().sort((a, b) => a - b).join(', ')}` : 'PDF и DXF — пока замерен один этаж';
+  $('sendAllSub').textContent = fl.length > 1 ? `PDF, DXF + проект — этажи ${fl.slice().sort((a, b) => a - b).join(', ')}` : 'PDF, DXF + проект — пока замерен один этаж';
   $('shareModal').hidden = false;
 }
 function renderAreas() {
@@ -3940,10 +3959,13 @@ async function loadPlanFile(file) {
   busy(true, 'Чтение чертежа…');
   try {
     let plan;
-    if (/\.json$/i.test(file.name)) plan = JSON.parse(await file.text());
+    if (/\.json$/i.test(file.name)) {
+      plan = JSON.parse(await file.text());
+      if (plan?.app === 'disto-plan' && Array.isArray(plan.items)) { busy(false); try { await openProject(plan); } catch (e) { notice('Файл не подходит: ' + e.message); } return; }
+    }
     else {
       busy(true, 'Загрузка модуля DWG (один раз, ~8 МБ)…');
-      const { parseCadFile } = await import('./cad.js?v=2.9.1');
+      const { parseCadFile } = await import('./cad.js?v=2.9.2');
       busy(true, 'Разбор чертежа и поиск блоков…');
       plan = await parseCadFile(await file.arrayBuffer(), file.name, BASE);
     }
@@ -4452,17 +4474,12 @@ function bindMenu() {
   const wm = $('setWallMin');
   wm.value = fmt(S.settings.wallMin);
   wm.onchange = () => { const n = parseNum(wm.value); S.settings.wallMin = n >= 0 ? n : 0.15; wm.value = fmt(S.settings.wallMin); resetPrep(); save(); draw(); };
-  $('btnBackup').onclick = () => download(`Копия_замеров_${stamp()}.json`,
-    JSON.stringify({ app: 'disto-plan', v: VERSION, items: S.items, settings: S.settings, plan: stripPrep(S.plan) }), 'application/json');
+  $('btnBackup').onclick = () => deliver(projectName(), projectBlob(), 'save');
+  $('fileProject').onchange = (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) f.text().then((t) => openProject(JSON.parse(t))).catch((err) => notice('Файл не подходит: ' + err.message)); };
   $('fileBackup').onchange = async (e) => {
     const f = e.target.files[0]; e.target.value = ''; if (!f) return;
     try {
-      const d = JSON.parse(await f.text());
-      if (!Array.isArray(d.items)) throw new Error('нет замеров');
-      if (!(await ask(`Восстановить ${d.items.length} замеров? Текущие будут заменены.`, 'Восстановить'))) return;
-      pushUndo(); S.items = d.items; if (d.settings) Object.assign(S.settings, d.settings);
-      if (d.plan?.blocks) { setPlan(d.plan); await DB.set('plan', d.plan); }
-      save(); draw(); toast('Восстановлено'); $('menuModal').hidden = true;
+      await openProject(JSON.parse(await f.text()));
     } catch (err) { notice('Файл не подходит: ' + err.message); }
   };
   $('btnClear').onclick = async () => {
