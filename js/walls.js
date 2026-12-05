@@ -38,7 +38,9 @@ export function buildWalls(polys, unitM, opts = {}) {
   const rooms = [];
   polys.forEach((q, pi) => {
     if (q.column && !opts.columns) return;
-    const closed = !!q.z;
+    // замкнут флагом или «вручную» (последняя точка = первая)
+    const np = q.p.length;
+    const closed = !!q.z || (np >= 8 && Math.hypot(q.p[0] - q.p[np - 2], q.p[1] - q.p[np - 1]) < eps * 5);
     const v = simplify(q.p, closed, eps);
     const n = v.length / 2;
     if (n < 2) return;
@@ -101,7 +103,8 @@ export function buildWalls(polys, unitM, opts = {}) {
  * Неизмеренные стены берутся по чертежу. Если контур не замыкается — возвращается невязка.
  * getIt(seg) -> {value (м), ang} | undefined
  */
-export function asBuilt(room, getIt, unitM) {
+export function asBuilt(room, getIt, unitM, opts = {}) {
+  if (opts.shape) return asBuiltShape(room, getIt, unitM);
   const segs = room.segs;
   const pts = [];
   let x = segs[0].ax, y = segs[0].ay;
@@ -143,5 +146,54 @@ export function asBuilt(room, getIt, unitM) {
     pts, segPts, gap, gapFrom, gapTo: [pts[0], pts[1]],
     area: room.closed ? (Math.abs(A) / 2) * unitM * unitM : null,
     measured, total: segs.length,
+  };
+}
+
+/** Пересечение прямых p + t·d и q + u·e; null — если параллельны */
+function cross(px, py, dx, dy, qx, qy, ex, ey) {
+  const den = dx * ey - dy * ex;
+  if (Math.abs(den) < 1e-9) return null;
+  const t = ((qx - px) * ey - (qy - py) * ex) / den;
+  return [px + t * dx, py + t * dy, t];
+}
+/**
+ * «Строго по форме»: замер записывается, но стена на плане идёт до пересечения
+ * со следующей стеной (дочерчивается или укорачивается). Повёрнутая стена (it.ang)
+ * тоже доводится до следующей. Комната всегда замкнута — без невязки.
+ */
+export function asBuiltShape(room, getIt, unitM) {
+  const segs = room.segs, n = segs.length;
+  const dirOf = (s) => {
+    const it = getIt(s);
+    const a = Math.atan2(s.by - s.ay, s.bx - s.ax) + ((it?.ang || 0) * Math.PI) / 180;
+    return [Math.cos(a), Math.sin(a)];
+  };
+  const D = segs.map(dirOf);
+  const pts = [], segPts = [];
+  let x = segs[0].ax, y = segs[0].ay, measured = 0;
+  pts.push(x, y);
+  for (let i = 0; i < n; i++) {
+    const s = segs[i], it = getIt(s), has = it && it.value != null;
+    if (has) measured++;
+    const last = i === n - 1;
+    let ex, ey;
+    if (last && room.closed) { ex = pts[0]; ey = pts[1]; }
+    else if (!last) {
+      const nx = segs[i + 1];
+      const hit = cross(x, y, D[i][0], D[i][1], nx.ax, nx.ay, D[i + 1][0], D[i + 1][1]);
+      if (hit && hit[2] > 0) { ex = hit[0]; ey = hit[1]; }
+      else { const L = has ? it.value / unitM : Math.hypot(s.bx - s.ax, s.by - s.ay); ex = x + D[i][0] * L; ey = y + D[i][1] * L; }
+    } else { const L = has ? it.value / unitM : Math.hypot(s.bx - s.ax, s.by - s.ay); ex = x + D[i][0] * L; ey = y + D[i][1] * L; }
+    segPts.push({ seg: s, sx: x, sy: y, ex, ey, has });
+    x = ex; y = ey;
+    if (!(last && room.closed)) pts.push(x, y);
+  }
+  let A = 0;
+  const m = pts.length / 2;
+  for (let i = 0; i < m; i++) { const j = (i + 1) % m; A += pts[i * 2] * pts[j * 2 + 1] - pts[j * 2] * pts[i * 2 + 1]; }
+  return {
+    pts, segPts, gap: room.closed ? 0 : null, gapFrom: [x, y], gapTo: [pts[0], pts[1]],
+    area: room.closed ? (Math.abs(A) / 2) * unitM * unitM : null,
+    measured, total: n, shape: true,
   };
 }

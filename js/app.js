@@ -4,7 +4,7 @@ import { buildWalls, asBuilt } from './walls.js';
 import { canvasesToPdf } from './pdf.js';
 import { zipOne, zipMany } from './zip.js';
 
-const VERSION = '2.7.0';
+const VERSION = '2.8.0';
 const EMPTY_PLAN = () => ({ name: 'Проект', unit: 'cm', blocks: [] });
 const $ = (id) => document.getElementById(id);
 const BASE = new URL('../', import.meta.url).href;
@@ -74,7 +74,7 @@ const S = {
   selId: null,
   armedId: null,
   draft: null, // {kind:'line'|'sketch', pts:[]}
-  settings: { floorH: 0, theme: 'light', otherFloors: false, snap: true, beep: true, autoNext: true, wallMin: 0.15, wallColumns: false, wallLabels: true, ortho: false, snapModes: { end: true, mid: true, int: true, perp: true, near: false, ext: false, par: true, track: true, equal: true },
+  settings: { floorH: 0, theme: 'light', otherFloors: false, snap: true, beep: true, vibro: true, sound: true, shapeLock: false, autoNext: true, wallMin: 0.02, wallColumns: false, wallLabels: true, ortho: false, snapModes: { end: true, mid: true, int: true, perp: true, near: false, ext: false, par: true, track: true, equal: true },
     polar: false, rotate: false, laserRef: 'back', laserOffset: 0.13, wallTh: 0, btnPos: {},
     layers: { drawing: true, shadow: true, dims: true, areas: true, openings: true, thick: true, hatch: false, text: false, redoBtn: true, roomOps: false, mini: true, shadowDims: false } },
   views: {},
@@ -227,9 +227,23 @@ function onMeasure(meters, src) {
   save(); draw();
 }
 let actx = null;
+/** Вибрация: Android — navigator.vibrate; iPhone (iOS 18+) — «тактильный» переключатель */
+let hapticEl = null;
+function vibrate() {
+  try { if (navigator.vibrate && navigator.vibrate(60)) return; } catch (e) { /* */ }
+  try {
+    if (!hapticEl) {
+      hapticEl = document.createElement('label');
+      hapticEl.style.cssText = 'position:fixed;left:-99px;top:-99px;opacity:0;pointer-events:none';
+      hapticEl.innerHTML = '<input type="checkbox" switch>';
+      document.body.appendChild(hapticEl);
+    }
+    hapticEl.click();
+  } catch (e) { /* */ }
+}
 function feedback() {
-  if (!S.settings.beep) return;
-  try { navigator.vibrate?.(60); } catch (e) { /* */ }
+  if (S.settings.vibro !== false) vibrate();
+  if (S.settings.sound === false) return;
   try {
     actx = actx || new (window.AudioContext || window.webkitAudioContext)();
     const o = actx.createOscillator(), g = actx.createGain();
@@ -299,6 +313,7 @@ function resize() {
 }
 
 const RED = '#e03131';   // загруженный чертёж
+const shapeOpt = () => ({ shape: !!S.settings.shapeLock });
 const GREEN = '#16a34a'; // мои замеры и линии
 function cssVar(n) { return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
 function palette() {
@@ -352,7 +367,8 @@ function drawPlan(c, b, v, pal, opts = {}) {
   // загруженный чертёж — подложка красным («тень», не мешает замеру)
   if (!P.polys.length || !S.settings.layers.drawing) return;
   c.save();
-  c.globalAlpha = opts.alpha ?? 0.5;
+  // на экране чертёж бледный (фон); замеренные стены поверх — яркие
+  c.globalAlpha = opts.alpha ?? 0.28;
   c.lineJoin = 'round'; c.lineCap = 'round';
   c.strokeStyle = RED;
   c.lineWidth = 1.2 * lw;
@@ -407,7 +423,7 @@ function drawShadow(c, b, v, pal) {
     const m = segMapFor(b.name, f);
     for (const room of prepBlock(b).walls.rooms) {
       if (!room.segs.some((q) => m.get(q.key)?.value != null)) continue;
-      const ab = asBuilt(room, (q) => m.get(q.key), unitM());
+      const ab = asBuilt(room, (q) => m.get(q.key), unitM(), shapeOpt());
       c.beginPath(); path(c, ab.pts, v); c.stroke();
     }
   }
@@ -1100,8 +1116,11 @@ function tap(p) {
     return;
   }
   if (S.tool === 'walls') {
-    const sg = pickSeg(p.x, p.y);
+    let sg = pickSeg(p.x, p.y);
+    // нажали внутри комнаты (квартиры) — её ближайшая стена, сначала незамеренные
+    if (!sg && hasDrawing()) sg = pickRoomWall(p.x, p.y);
     if (!sg) {
+      if (S.session && S.selSeg) toast('Пауза. Нажмите на нужную комнату — замер продолжится там', true);
       selectSeg(null);
       const hs = pickSketchSeg(p.x, p.y, false, 26);
       if (hs) { S.tool = 'sketch'; syncToolUI(); remeasure(hs.it, hs.k); }
@@ -1617,6 +1636,7 @@ function selectSeg(key, noZoom) {
   const W = wallsOf();
   const prev = W.byKey.get(S.selSeg);
   S.selId = null; S.armedId = null;
+  if (key !== S.selSeg && S.turnArm) { S.turnArm = false; syncOpenPad(); }
   S.selSeg = key;
   refreshSheet();
   const sg = W.byKey.get(key);
@@ -1688,6 +1708,19 @@ function ensureVisible(sg) {
     v.ox += W / 2 - a.x; v.oy += Math.max(120, H / 2) - a.y;
   }
 }
+/** Нажатие внутри замкнутой комнаты чертежа → стена этой комнаты, ближайшая к пальцу (незамеренные — в приоритете) */
+function pickRoomWall(sx, sy) {
+  const W = wallsOf(), w = screenToWorld(sx, sy), m = floorSegMap();
+  const inside = W.rooms.filter((r) => r.closed && pointInPoly(w.x, w.y, r.segs.flatMap((q) => [q.ax, q.ay])));
+  if (!inside.length) return null;
+  inside.sort((a, b) => a.area - b.area); // вложенные — меньшая
+  const room = inside[0];
+  const open = room.segs.filter((q) => !isDone(m.get(q.key)));
+  const pool = open.length ? open : room.segs;
+  let best = null, bd = Infinity;
+  for (const q of pool) { const d = distSeg(w.x, w.y, q.ax, q.ay, q.bx, q.by); if (d < bd) { bd = d; best = q; } }
+  return best;
+}
 function pickSeg(sx, sy) {
   const v = V();
   let best = null, bs = Infinity;
@@ -1709,7 +1742,7 @@ function segMapFor(block, floor) {
 }
 function roomAsBuilt(room, block = S.block, floor = S.floor, m) {
   m = m || segMapFor(block, floor);
-  return asBuilt(room, (s) => m.get(s.key), unitM());
+  return asBuilt(room, (s) => m.get(s.key), unitM(), shapeOpt());
 }
 /** Ручка уклона выбранной стены: начало и конец стены по обмеру (мир) */
 function slopeHandle() {
@@ -1747,7 +1780,7 @@ function drawWalls(c, b, v, pal, opts = {}) {
         const fs = 10;
         const rot = rot0(Math.atan2(e.y - a.y, e.x - a.x));
         c.save(); c.translate((a.x + e.x) / 2 + s.nx * (fs + 2), (a.y + e.y) / 2 - s.ny * (fs + 2)); c.rotate(rot);
-        c.font = `600 ${fs}px system-ui, sans-serif`; c.fillStyle = pal.ink2; c.globalAlpha = 0.8;
+        c.font = `600 ${fs}px system-ui, sans-serif`; c.fillStyle = pal.ink2; c.globalAlpha = 0.42;
         c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(fmt(s.len), 0, 0); c.restore();
       }
     }
@@ -1761,11 +1794,11 @@ function drawWalls(c, b, v, pal, opts = {}) {
       });
       continue;
     }
-    const ab = asBuilt(room, (s) => m.get(s.key), unitM());
-    // обмерный контур
-    c.strokeStyle = GREEN; c.lineWidth = 2; c.setLineDash([]);
-    c.globalAlpha = 0.9;
-    c.beginPath(); path(c, ab.pts, v); c.stroke(); c.globalAlpha = 1;
+    const ab = asBuilt(room, (s) => m.get(s.key), unitM(), shapeOpt());
+    // обмерный контур: незамеренные стены — бледно, замеренные — ярко (ниже)
+    c.strokeStyle = GREEN; c.lineWidth = opts.export ? 2 : 1.5; c.setLineDash(opts.export ? [] : [5, 4]);
+    c.globalAlpha = opts.export ? 0.9 : 0.35;
+    c.beginPath(); path(c, ab.pts, v); c.stroke(); c.globalAlpha = 1; c.setLineDash([]);
     for (const sp of ab.segPts) {
       if (!sp.has) continue;
       const it = m.get(sp.seg.key);
@@ -1947,7 +1980,7 @@ function wallDesc(block, floor, key, abCache) {
   let ab = abCache?.get(ck);
   if (ab === undefined) {
     const m = segMapFor(block, floor);
-    ab = room.segs.some((q) => m.get(q.key)?.value != null) ? asBuilt(room, (q) => m.get(q.key), unitM()) : null;
+    ab = room.segs.some((q) => m.get(q.key)?.value != null) ? asBuilt(room, (q) => m.get(q.key), unitM(), shapeOpt()) : null;
     abCache?.set(ck, ab);
   }
   if (ab) { const sp = ab.segPts.find((q) => q.seg.key === sg.key); if (sp) { ax = sp.sx; ay = sp.sy; bx = sp.ex; by = sp.ey; } }
@@ -2199,6 +2232,8 @@ function mergeTurn(key) {
 let askingTurn = false;
 /** Во время замера: если следующая стена — короткий выступ, спросить, удалить ли поворот */
 function maybeAskTurn() {
+  // мелкие уступы теперь меряются как обычные стены; удалить поворот — кнопкой в нижней строке
+  if (!S.settings.askJogs) return;
   if (focusMode || !S.session || askingTurn || !S.selSeg) return;
   const J = jogInfo(S.selSeg);
   if (!J?.isJog || isDone(segItem(S.selSeg))) return;
@@ -2350,13 +2385,16 @@ function syncMbar() {
   mb.hidden = !mode;
   $('dirPad').hidden = !mode;
   $('openPad').hidden = !focusMode;
+  syncOpenPad();
   const canEdit = S.tool === 'sketch' && !!turnTarget() && (S.draft || S.skm);
   for (const id of ['mFlip', 'mSplit', 'mDel', 'fsFlip', 'fsSplit', 'fsDel']) $(id).hidden = !canEdit;
   $('fsDone').hidden = !(S.tool === 'sketch' && (S.skm || (S.draft && skItem()?.dirs?.length)));
   $('dpad').hidden = true;
   if (!mode) return;
   const isW = mode === 'walls';
-  for (const id of ['mPrev', 'mNext', 'mMerge', 'mMore']) $(id).hidden = !isW;
+  for (const id of ['mPrev', 'mNext', 'mMerge', 'mMore', 'mShape', 'mTurn']) $(id).hidden = !isW;
+  $('mShape').classList.toggle('on', !!S.settings.shapeLock);
+  $('mTurn').classList.toggle('on', !!S.turnArm);
   $('mClose').hidden = true;
   let on = null;
   if (isW) {
@@ -2393,6 +2431,11 @@ function bindMbar() {
   $('dirUndo').onclick = () => (S.tool === 'sketch' && S.draft ? sketchUndo() : doUndo());
   $('mUndo').onclick = () => (S.tool === 'sketch' && S.draft ? sketchUndo() : doUndo());
   $('mRedo').onclick = doRedo;
+  $('mTurn').onclick = () => $('btnTurn').click();
+  $('mShape').onclick = $('fsShape').onclick = () => {
+    S.settings.shapeLock = !S.settings.shapeLock; save(); syncMbar(); syncOpenPad(); draw();
+    toast(S.settings.shapeLock ? 'Строго по форме: стены доводятся до соседней линии чертежа, без невязки' : 'Форма выключена: стены по замеру, невязка видна', true);
+  };
   $('gyroBtn').onclick = toggleGyro;
   $('gyroOrtho').onclick = () => { S.settings.ortho = !S.settings.ortho; if (S.settings.ortho) S.settings.polar = false; syncSnapUI(); save(); draw(); toast(S.settings.ortho ? 'Орто: только 90°' : 'Линия идёт точно за телефоном', true); };
   $('dirRedo').onclick = doRedo;
@@ -2520,7 +2563,7 @@ function roomContours(block, floor) {
     const m = segMapFor(block, floor);
     for (const room of prepBlock(b).walls.rooms) {
       if (!room.closed || !room.segs.some((q) => m.get(q.key)?.value != null)) continue;
-      out.push(asBuilt(room, (q) => m.get(q.key), unitM()).pts);
+      out.push(asBuilt(room, (q) => m.get(q.key), unitM(), shapeOpt()).pts);
     }
   }
   return out;
@@ -2836,6 +2879,8 @@ function syncSnapUI() {
 function syncOpenPad() {
   for (const b of $('openPad').querySelectorAll('[data-ot]')) b.classList.toggle('on', b.dataset.ot === S.openArm);
   $('btnTurn').classList.toggle('on', !!S.turnArm);
+  $('fsShape').classList.toggle('on', !!S.settings.shapeLock);
+  $('fsShape').hidden = !(S.tool === 'walls' && hasDrawing());
 }
 /** Направление текущей линии/стены (градусы) — для поворота плана */
 function currentDir() {
@@ -3347,7 +3392,7 @@ function roomRows(floor = S.floor) {
   const W = wallsOf();
   const rows = W.rooms.map((room) => {
     const any = room.segs.some((s) => m.get(s.key)?.value != null);
-    const ab = any ? asBuilt(room, (s) => m.get(s.key), unitM()) : null;
+    const ab = any ? asBuilt(room, (s) => m.get(s.key), unitM(), shapeOpt()) : null;
     return { room, ab, m };
   });
   // комнаты, начерченные «направление + метр»
@@ -3383,7 +3428,7 @@ function floorModel(floor, block = S.block) {
     if (!room) return;
     let ab = null;
     if (has) {
-      ab = asBuilt(room, (s) => m.get(s.key), unitM());
+      ab = asBuilt(room, (s) => m.get(s.key), unitM(), shapeOpt());
       contours.push({ p: ab.pts, closed: ab.gap != null && ab.gap < 0.005, asBuilt: true, color: GREEN });
     }
     for (const s of room.segs) {
@@ -3966,6 +4011,17 @@ function turnTarget() {
 }
 /** Режим «угол»: последняя линия и её конец — синим */
 function drawTurnTip(c, v, pal) {
+  if (S.tool === 'walls') {
+    const t = wallTurnTarget(); if (!t) return;
+    const a = w2s(t.sp.sx, t.sp.sy, v), b = w2s(t.sp.ex, t.sp.ey, v);
+    c.save(); c.strokeStyle = '#1f6feb'; c.lineWidth = 5; c.lineCap = 'round';
+    c.beginPath(); c.moveTo(a.x, a.y); c.lineTo(b.x, b.y); c.stroke();
+    c.fillStyle = 'rgba(31,111,235,.18)'; c.beginPath(); c.arc(b.x, b.y, 22, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#1f6feb'; c.strokeStyle = '#fff'; c.lineWidth = 3; c.beginPath(); c.arc(b.x, b.y, 11, 0, Math.PI * 2); c.fill(); c.stroke();
+    const it = segItem(t.sg.key);
+    if (it?.ang) pill(c, (a.x + b.x) / 2, (a.y + b.y) / 2 - 22, `∠ ${it.ang > 0 ? '+' : ''}${String(it.ang).replace('.', ',')}°`, '#1f6feb', '#fff', { size: 12 });
+    c.restore(); return;
+  }
   const tt = turnTarget(); if (!tt) return;
   const { it, k } = tt;
   const n = it.pts.length / 2, j = (k + 1) % n;
@@ -3993,7 +4049,32 @@ function drawTurnTip(c, v, pal) {
   c.restore();
 }
 /** Повернуть последнюю линию к точке экрана (шаг 5°) */
+/** Стена чертежа, которую сейчас меряем — для «угла» */
+function wallTurnTarget() {
+  if (S.tool !== 'walls' || !S.selSeg) return null;
+  const W = wallsOf(), sg = W.byKey.get(S.selSeg); if (!sg) return null;
+  const room = W.rooms.find((r) => r.no === sg.room); if (!room) return null;
+  const sp = roomAsBuilt(room).segPts.find((q) => q.seg.key === sg.key); if (!sp) return null;
+  return { sg, sp };
+}
+/** «Угол» по стене чертежа: стена поворачивается туда, куда нажали (дальше меряем уже по-своему) */
+function wallTurnToward(sx, sy) {
+  const t = wallTurnTarget(); if (!t) return null;
+  const { sg, sp } = t, w = screenToWorld(sx, sy);
+  if (Math.hypot(w.x - sp.sx, w.y - sp.sy) * V().s < 10) return null;
+  let deg = (Math.atan2(w.y - sp.sy, w.x - sp.sx) * 180) / Math.PI;
+  const prev = wallBaseDir(sg);
+  const step = S.settings.ortho ? 90 : S.settings.polar ? 5 : 0.5;
+  deg = prev + Math.round(normDeg(deg - prev) / step) * step;
+  const base = (Math.atan2(sg.by - sg.ay, sg.bx - sg.ax) * 180) / Math.PI;
+  const it = segItem(sg.key, true);
+  const ang = Math.round(normDeg(deg - base) * 10) / 10;
+  if (Math.abs(ang) < 0.05) delete it.ang; else it.ang = ang;
+  const rel = normDeg(deg - prev);
+  return Math.abs(rel) < 0.05 ? 'прямо' : `${rel > 0 ? 'налево' : 'направо'} ${String(Math.abs(Math.round(rel * 10) / 10)).replace('.', ',')}°` + (it.ang ? ` (к чертежу ${it.ang > 0 ? '+' : ''}${String(it.ang).replace('.', ',')}°)` : '');
+}
 function turnToward(sx, sy) {
+  if (S.tool === 'walls') return wallTurnToward(sx, sy);
   const tt = turnTarget(); if (!tt) return null;
   const { it, k } = tt;
   const a = { x: it.pts[k * 2], y: it.pts[k * 2 + 1] }, w = screenToWorld(sx, sy);
@@ -4050,7 +4131,7 @@ function bindEntry() {
   $('kpRight').onclick = () => turnLast(-1);
   $('btnTurn').onclick = () => {
     if (S.turnArm) { S.turnArm = false; syncOpenPad(); draw(); return; }
-    if (!turnTarget()) { toast('Сначала начертите линию', true); return; }
+    if (S.tool === 'walls' ? !wallTurnTarget() : !turnTarget()) { toast(S.tool === 'walls' ? 'Сначала нажмите на стену' : 'Сначала начертите линию', true); return; }
     S.openArm = null; S.turnArm = true; syncOpenPad();
     toast('Конец линии синий — нажимайте на экран, куда повернуть. Ещё раз «°» — готово', true); draw();
   };
@@ -4169,7 +4250,7 @@ function bindMenu() {
   };
   $('setTheme').value = S.settings.theme;
   $('setTheme').onchange = (e) => { S.settings.theme = e.target.value; applyTheme(); save(); };
-  for (const [id, key] of [['setOtherFloors', 'otherFloors'], ['setSnap', 'snap'], ['setBeep', 'beep'], ['setAutoNext', 'autoNext'], ['setWallLabels', 'wallLabels'], ['setWallCols', 'wallColumns']]) {
+  for (const [id, key] of [['setOtherFloors', 'otherFloors'], ['setSnap', 'snap'], ['setVibro', 'vibro'], ['setSound', 'sound'], ['setAutoNext', 'autoNext'], ['setWallLabels', 'wallLabels'], ['setWallCols', 'wallColumns']]) {
     $(id).checked = !!S.settings[key];
     $(id).onchange = (e) => { S.settings[key] = e.target.checked; if (key === 'wallColumns') resetPrep(); syncSnapUI(); save(); draw(); };
   }
@@ -4258,6 +4339,7 @@ async function init() {
   if (session) Object.assign(S, { block: session.block, floor: session.floor ?? 1, dir: session.dir || 'down', toFloor: session.toFloor ?? 0 });
   S.plan = plan?.blocks ? plan : EMPTY_PLAN();
   // версия 2: встроенный план и старые замеры убираются (архив «Документы» не трогаем)
+  if (!S.settings.v27) { if (S.settings.wallMin === 0.15) S.settings.wallMin = 0.02; if (S.settings.beep === false) { S.settings.vibro = false; S.settings.sound = false; } S.settings.v27 = true; }
   if (!S.settings.v23) { S.settings.layers.redoBtn = true; S.settings.v23 = true; }
   if (!S.settings.v2) {
     S.items = []; S.plan = EMPTY_PLAN(); S.settings.v2 = true; S.floor = 1;
@@ -4305,6 +4387,6 @@ async function init() {
     $('homeTip').hidden = false;
     $('homeTipClose').onclick = () => { $('homeTip').hidden = true; try { localStorage.setItem('tipHome', '1'); } catch (e) { /* */ } };
   }
-  window.__app = { S, onMeasure, draw, w2s: (x, y) => w2s(x, y), sketchSegs, GYRO }; // для отладки
+  window.__app = { S, onMeasure, draw, w2s: (x, y) => w2s(x, y), sketchSegs, GYRO, wallsOf, segItem, roomAsBuilt }; // для отладки
 }
 init();

@@ -55,6 +55,22 @@ function polyFromVerts(verts, closed) {
   return p;
 }
 
+/** Кириллица, прочитанная не в той кодировке («Рђ» вместо «А») — исправляем */
+let CP1251 = null;
+function fixMojibake(t) {
+  if (!/[РС][\u0400-\u045F\u0080-\u00BF\u2018-\u203A\u0490-\u0491]/.test(t)) return t;
+  try {
+    if (!CP1251) {
+      CP1251 = new Map();
+      const dec = new TextDecoder('windows-1251');
+      for (let b = 0; b < 256; b++) CP1251.set(dec.decode(new Uint8Array([b])), b);
+    }
+    const bytes = [];
+    for (const ch of t) { const b = CP1251.get(ch); if (b == null) return t; bytes.push(b); }
+    const u = new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(bytes));
+    return /[\u0400-\u04FF]/.test(u) ? u : t;
+  } catch (e) { return t; }
+}
 function cleanText(s) {
   if (!s) return '';
   return String(s)
@@ -64,6 +80,7 @@ function cleanText(s) {
     .replace(/\\~/g, ' ')
     .trim();
 }
+const cleanTextFixed = (s) => fixMojibake(cleanText(s));
 
 // Матрица 2D: [a,b,c,d,e,f] -> x' = a*x + c*y + e, y' = b*x + d*y + f
 const I = [1, 0, 0, 1, 0, 0];
@@ -121,9 +138,15 @@ export function extractGeometry(db) {
         case 'LWPOLYLINE':
         case 'POLYLINE2D':
         case 'POLYLINE3D': {
-          const closed = !!(e.flag & 1) || !!(e.flag & 512);
+          let closed = !!(e.flag & 1) || !!(e.flag & 512);
           const v = (e.vertices || []).map((q) => ({ x: q.x ?? q.point?.x, y: q.y ?? q.point?.y, bulge: q.bulge || 0 }));
           if (v.length < 2) break;
+          // контур замкнут «вручную»: последняя точка совпадает с первой
+          if (!closed && v.length >= 4) {
+            const f = v[0], l = v[v.length - 1];
+            let sz = 0; for (const q of v) sz = Math.max(sz, Math.abs(q.x - f.x), Math.abs(q.y - f.y));
+            if (Math.hypot(l.x - f.x, l.y - f.y) <= Math.max(sz * 1e-4, 1e-6)) { closed = true; v.pop(); }
+          }
           polys.push({ p: tp(m, polyFromVerts(v, closed)), c, z: closed ? 1 : 0 });
           break;
         }
@@ -155,7 +178,7 @@ export function extractGeometry(db) {
         case 'TEXT':
         case 'MTEXT':
         case 'ATTRIB': {
-          const t = cleanText(e.text);
+          const t = cleanTextFixed(e.text);
           if (!t) break;
           const pt = e.insertionPoint || e.startPoint;
           if (!pt) break;
@@ -284,15 +307,25 @@ export function splitBlocks(geom) {
   // надписи: короткие (1-3 символа) и крупные — кандидаты в имена блоков
   const blocks = gs.map((g, i) => ({ id: 'b' + (i + 1), name: '', bbox: g.b, polys: g.items.map((it) => it.q), texts: [] }));
   const maxH = Math.max(0, ...texts.map((t) => t.h));
+  const isLabel = (t) => t.t.length <= 4 && t.h >= maxH * 0.6;
+  // крупные короткие надписи (А, Б, В…) — имена блоков: каждая к ближайшему ещё не названному блоку
+  const labels = texts.filter(isLabel).map((t) => ({ t, d: blocks.map((bl) => bboxDist([t.x, t.y, t.x, t.y], bl.bbox)) }));
+  const pairs = [];
+  labels.forEach((L, li) => L.d.forEach((d, bi) => pairs.push([d, li, bi])));
+  pairs.sort((a, b) => a[0] - b[0]);
+  const usedL = new Set();
+  for (const [d, li, bi] of pairs) {
+    if (usedL.has(li) || blocks[bi].name || d > diag * 0.25) continue;
+    blocks[bi].name = labels[li].t.t; usedL.add(li);
+  }
   for (const t of texts) {
+    if (isLabel(t)) continue;
     let best = blocks[0], bd = Infinity;
     for (const bl of blocks) {
       const d = bboxDist([t.x, t.y, t.x, t.y], bl.bbox);
       if (d < bd) { bd = d; best = bl; }
     }
-    const isLabel = t.t.length <= 4 && t.h >= maxH * 0.6 && bd > 0;
-    if (isLabel && !best.name) best.name = t.t;
-    else if (!isLabel && bd < tol * 3) best.texts.push(t);
+    if (bd < tol * 3) best.texts.push(t);
   }
   blocks.forEach((bl, i) => { if (!bl.name) bl.name = String(i + 1); });
   // имена блоков по алфавиту
@@ -302,8 +335,45 @@ export function splitBlocks(geom) {
 
 function round(p) { return p.map((v) => Math.round(v * 10) / 10); }
 
-export function buildPlan(db, name) {
+/** DXF: точки надписей читаем сами — у MTEXT с «Embedded Object» библиотека берёт не ту точку */
+export function scanDxfTexts(txt) {
+  const L = txt.split(/\r?\n/);
+  const out = [];
+  let i = 0, inEnt = false;
+  while (i + 1 < L.length) {
+    const code = L[i].trim(), val = L[i + 1];
+    if (code === '2' && val.trim() === 'ENTITIES') inEnt = true;
+    if (code === '0' && val.trim() === 'ENDSEC' && inEnt) break;
+    if (inEnt && code === '0' && (val.trim() === 'MTEXT' || val.trim() === 'TEXT')) {
+      let x = null, y = null, h = null, t = '';
+      i += 2;
+      while (i + 1 < L.length && L[i].trim() !== '0') {
+        const c = L[i].trim(), v = L[i + 1];
+        if (c === '10' && x == null) x = parseFloat(v);
+        else if (c === '20' && y == null) y = parseFloat(v);
+        else if (c === '40' && h == null) h = parseFloat(v);
+        else if (c === '1' || c === '3') t += v;
+        i += 2;
+      }
+      if (x != null && y != null) out.push({ t: cleanTextFixed(t), x, y, h });
+      continue;
+    }
+    i += 2;
+  }
+  return out;
+}
+export function buildPlan(db, name, dxfTexts) {
   const geom = extractGeometry(db);
+  if (dxfTexts?.length) {
+    const used = new Set();
+    for (const t of geom.texts) {
+      const k = dxfTexts.findIndex((q, j) => !used.has(j) && q.t === t.t);
+      if (k < 0) continue;
+      used.add(k);
+      const q = dxfTexts[k];
+      if (Math.hypot(t.x - q.x, t.y - q.y) > 1) { t.x = q.x; t.y = q.y; if (q.h) t.h = q.h; }
+    }
+  }
   const unit = guessUnit(geom.polys, geom.insunits);
   const blocks = splitBlocks(geom).map((b) => ({
     ...b,
@@ -329,9 +399,11 @@ export async function loadLib(base) {
 export async function parseCadFile(arrayBuffer, fileName, base = './') {
   const { lib, Dwg_File_Type } = await loadLib(base);
   const isDxf = /\.dxf$/i.test(fileName);
+  let dxfTexts = null;
+  if (isDxf) { try { dxfTexts = scanDxfTexts(new TextDecoder('utf-8').decode(new Uint8Array(arrayBuffer))); } catch (e) { /* ignore */ } }
   const dwg = lib.dwg_read_data(arrayBuffer, isDxf ? Dwg_File_Type.DXF : Dwg_File_Type.DWG);
   if (!dwg) throw new Error('Не удалось прочитать файл');
   const db = lib.convert(dwg);
   try { lib.dwg_free(dwg); } catch (e) { /* ignore */ }
-  return buildPlan(db, fileName.replace(/\.(dwg|dxf)$/i, ''));
+  return buildPlan(db, fileName.replace(/\.(dwg|dxf)$/i, ''), dxfTexts);
 }

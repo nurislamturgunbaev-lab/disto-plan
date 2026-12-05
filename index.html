@@ -105,6 +105,7 @@
     <div class="openPad" id="openPad" data-fl="openPad" hidden>
       <button data-ot="door" title="Дверь" aria-label="Дверь"><svg viewBox="0 0 24 24"><path d="M3 20h4M17 20h4M7 20V8" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M7 8a12 12 0 0110 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="2 2"/></svg></button>
       <button data-ot="window" title="Окно" aria-label="Окно"><svg viewBox="0 0 24 24"><path d="M3 8h18M3 12h18M3 16h18M3 8v8M21 8v8" fill="none" stroke="currentColor" stroke-width="1.8"/></svg></button>
+      <button id="fsShape" class="edl" title="Строго по форме чертежа" aria-label="Форма"><svg viewBox="0 0 24 24"><path d="M4 6h10l6 6v6H4z" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round"/><circle cx="14" cy="6" r="1.8" fill="currentColor"/><circle cx="20" cy="12" r="1.8" fill="currentColor"/></svg><small>ФОРМА</small></button>
       <button id="fsSnap" class="edl" title="Привязка к углам и серединам" aria-label="Привязка"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg><small>ПРИВ</small></button>
       <button id="fsSnake" class="edl" title="Поворот плана по линии (змейка)" aria-label="Поворот"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 11-2.3-5.6M20 4v4h-4" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg><small>ПОВОР</small></button>
       <button id="fsRect" class="edl" title="Квадратная комната" aria-label="Квадратная комната"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="1.5" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M4 5l3 0" stroke="currentColor" stroke-width="0"/></svg><small>КВАДР</small></button>
@@ -198,6 +199,8 @@
           <button id="mRedo" title="Повторить" aria-label="Повторить" hidden><svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5M20 9H10a6 6 0 000 12h3" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
           <button id="mPrev" title="Предыдущая стена" aria-label="Предыдущая"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
           <button id="mNext" title="Пропустить" aria-label="Пропустить"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          <button id="mShape" class="edl" title="Строго по форме чертежа" aria-label="Строго по форме"><svg viewBox="0 0 24 24"><path d="M4 6h10l6 6v6H4z" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round"/><circle cx="14" cy="6" r="1.8" fill="currentColor"/><circle cx="20" cy="12" r="1.8" fill="currentColor"/></svg></button>
+          <button id="mTurn" class="edl" title="Повернуть стену (угол)" aria-label="Угол"><svg viewBox="0 0 24 24"><path d="M4 20h16M4 20L16 8" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><path d="M11 20a7 7 0 00-2-5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></button>
           <button id="mMerge" title="Удалить поворот" aria-label="Удалить поворот"><svg viewBox="0 0 24 24"><path d="M3 15h6v-6h6v6h6" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="3 2"/><path d="M3 19h18" stroke="currentColor" stroke-width="2.4"/></svg></button>
           <button id="mClose" title="Замкнуть комнату" aria-label="Замкнуть"><svg viewBox="0 0 24 24"><path d="M5 19V5h14v14H9" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 16l-3 3 3 3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
           <button id="mMore" title="Подробнее" aria-label="Подробнее"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="2" fill="currentColor"/><circle cx="12" cy="12" r="2" fill="currentColor"/><circle cx="19" cy="12" r="2" fill="currentColor"/></svg></button>
@@ -209,8 +212,8 @@
       </div>
     </div>
     <form class="entry" id="entryForm" autocomplete="off">
-      <button type="button" class="undo" id="btnRedo" aria-label="Повторить" hidden><svg viewBox="0 0 24 24" width="22" height="22"><path d="M15 14l5-5-5-5M20 9H10a6 6 0 000 12h3" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
       <button type="button" class="undo" id="btnUndo" aria-label="Отменить"><svg viewBox="0 0 24 24" width="22" height="22"><path d="M9 14L4 9l5-5M4 9h10a6 6 0 010 12h-3" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      <button type="button" class="undo" id="btnRedo" aria-label="Повторить" hidden><svg viewBox="0 0 24 24" width="22" height="22"><path d="M15 14l5-5-5-5M20 9H10a6 6 0 000 12h3" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
       <input id="entry" readonly inputmode="none" enterkeyhint="done" placeholder="Замер вручную, м — напр. 2,85">
       <button type="submit" class="primary" aria-label="Записать">✓</button>
     </form>
@@ -286,7 +289,8 @@
     <h3>Отображение</h3>
     <label class="check"><input type="checkbox" id="setOtherFloors"> Показывать замеры других этажей (бледно)</label>
     <label class="check"><input type="checkbox" id="setSnap" checked> Привязка к углам чертежа</label>
-    <label class="check"><input type="checkbox" id="setBeep" checked> Звук и вибрация при записи</label>
+    <label class="check"><input type="checkbox" id="setVibro" checked> Вибрация при каждом замере</label>
+    <label class="check"><input type="checkbox" id="setSound" checked> Звук при каждом замере</label>
 
     <h3>Данные</h3>
     <div class="row wrap">
