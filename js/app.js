@@ -1,10 +1,10 @@
-import { Disto } from './disto.js?v=2.10.0';
-import { DxfWriter } from './dxf.js?v=2.10.0';
-import { buildWalls, asBuilt } from './walls.js?v=2.10.0';
-import { canvasesToPdf } from './pdf.js?v=2.10.0';
-import { zipOne, zipMany } from './zip.js?v=2.10.0';
+import { Disto } from './disto.js?v=2.10.1';
+import { DxfWriter } from './dxf.js?v=2.10.1';
+import { buildWalls, asBuilt } from './walls.js?v=2.10.1';
+import { canvasesToPdf } from './pdf.js?v=2.10.1';
+import { zipOne, zipMany } from './zip.js?v=2.10.1';
 
-const VERSION = '2.10.0';
+const VERSION = '2.10.1';
 const EMPTY_PLAN = () => ({ name: 'Проект', unit: 'cm', blocks: [] });
 // если страница и скрипт из разных версий (кэш браузера) — недостающий элемент не роняет приложение
 const $missing = new Map();
@@ -152,7 +152,7 @@ function doUndo() {
   const dIt = S.draft?.itemId ? S.items.find((i) => i.id === S.draft.itemId) : null;
   S.items = JSON.parse(s);
   // убрали первый отрезок — начало линии остаётся на месте, можно чертить дальше
-  if (S.draft?.itemId && !S.items.find((i) => i.id === S.draft.itemId)) S.draft = dIt ? { kind: 'sketch', pts: dIt.start.slice() } : null;
+  if (S.draft?.itemId && !S.items.find((i) => i.id === S.draft.itemId)) S.draft = dIt ? { kind: 'sketch', pts: dIt.start.slice(), ...(S.draft.guide ? { guide: S.draft.guide } : {}) } : null;
   else if (S.draft?.itemId) { const it = S.items.find((i) => i.id === S.draft.itemId); S.draft.pts = it.pts.slice(); }
   if (S.skm && !S.items.find((i) => i.id === S.skm.id)) S.skm = null;
   if (!S.items.find((i) => i.id === S.selId)) select(null);
@@ -184,7 +184,7 @@ function autoDesign(it) {
   } else if (it.kind === 'line') {
     it.design = Math.hypot(it.x2 - it.x, it.y2 - it.y) * unitM();
   } else if (it.kind === 'seg') {
-    const sg = wallsOf(it.block).byKey.get(it.key); if (sg) it.design = sg.len;
+    const sg = wallsOf(it.block, it.floor).byKey.get(it.key); if (sg) it.design = sg.len;
   }
 }
 function addItem(it) {
@@ -234,7 +234,10 @@ function onMeasure(meters, src) {
     return;
   }
   if (!target && S.selSeg && !sel) { recordSeg(S.selSeg, meters, src); return; }
-  if (!target && !sel && S.tool === 'walls') { const k = firstOpenSeg(); if (k) { S.selSeg = k; recordSeg(k, meters, src); return; } }
+  if (!target && !sel && S.tool === 'walls' && hasDrawing()) {
+    // стена не выбрана — в случайную стену не пишем: сначала нажмите на стену
+    toast(`${fmt(meters)} м — не записано: нажмите на стену или комнату, потом меряйте`, true); return;
+  }
   if (!target && sel && sel.kind !== 'sketch' && sel.value == null) target = sel;
   if (!target) target = curItems().filter((i) => i.kind !== 'sketch' && i.value == null).sort((a, b) => a.t - b.t)[0];
 
@@ -691,9 +694,10 @@ function drawEmpty() {
   ctx.fillStyle = pal.paper; ctx.fillRect(0, 0, cv.width, cv.height);
   ctx.fillStyle = pal.ink2; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.font = '600 16px system-ui, sans-serif';
-  ctx.fillText('Нажмите «+» вверху — новый лист', cv.clientWidth / 2, cv.clientHeight / 2 - 12);
+  const cx = (cv.clientWidth - 60) / 2; // левее кнопок справа
+  ctx.fillText('Нажмите на экран — новый лист', cx, cv.clientHeight / 2 - 12);
   ctx.font = '400 13px system-ui, sans-serif';
-  ctx.fillText('(наименование, блок и этаж)', cv.clientWidth / 2, cv.clientHeight / 2 + 12);
+  ctx.fillText('или Меню → Чертежи — готовый чертёж', cx, cv.clientHeight / 2 + 12);
   $('prog').hidden = true; $('mbar').hidden = true;
 }
 function requestDraw() { if (!raf) raf = requestAnimationFrame(() => { raf = 0; draw(); }); }
@@ -1015,7 +1019,7 @@ cv.addEventListener('pointerdown', (e) => {
   if (ptrs.size > 2) return;
   if (S.turnArm) { pushUndo(); const t = turnToward(p.x, p.y); if (t) toast('Поворот: ' + t, true); gesture = { type: 'turn', start: p, moved: true }; requestDraw(); return; }
   // черчение пальцем: держите палец — видно линию, длину и привязки; отпустили — точка встала (двигать план — двумя пальцами)
-  if (S.tool === 'sketch' && S.draft && !S.draft.auto && draftFrom() && !S.openArm && e.pointerType !== 'mouse') {
+  if (S.tool === 'sketch' && S.draft && !S.draft.auto && !S.draft.guide && draftFrom() && !S.openArm && e.pointerType !== 'mouse') {
     gesture = { type: 'aim', start: p, last: p };
     S.draft.hover = snap(p.x, p.y, draftFrom()); requestDraw(); return;
   }
@@ -1681,14 +1685,14 @@ function wallsOf(name = S.block, floor = S.floor) {
 function segItem(key, create, block = S.block, floor = S.floor) {
   let it = S.items.find((i) => i.kind === 'seg' && i.key === key && i.block === block && i.floor === floor);
   if (!it && create) {
-    const sg = wallsOf(block).byKey.get(key);
+    const sg = wallsOf(block, floor).byKey.get(key);
     it = { id: uid(), kind: 'seg', key, block, floor, room: sg?.room, wall: sg?.wall, value: null, design: sg ? sg.len : null, t: Date.now() };
     S.items.push(it);
   }
   return it;
 }
 const isDone = (it) => !!it && (it.merged || (it.value != null && !it.copied));
-function segInfo(it) { return wallsOf(it.block).byKey.get(it.key); }
+function segInfo(it) { return wallsOf(it.block, it.floor ?? S.floor).byKey.get(it.key); }
 function segLabel(it) { const sg = segInfo(it); return sg ? `К${sg.room}·${sg.wall}` : `К${it.room ?? '?'}·${it.wall ?? '?'}`; }
 function floorSegMap() {
   const m = new Map();
@@ -2088,7 +2092,7 @@ function wallDesc(block, floor, key, abCache) {
     if (!sg) return null;
     return { key, ax: sg.ax, ay: sg.ay, bx: sg.bx, by: sg.by, nx: sg.nx, ny: sg.ny, sketch: true };
   }
-  const W = wallsOf(block);
+  const W = wallsOf(block, floor);
   const sg = W.byKey.get(key);
   if (!sg) return null;
   let ax = sg.ax, ay = sg.ay, bx = sg.bx, by = sg.by;
@@ -2922,7 +2926,9 @@ function startBlankDraft() {
 }
 function setBlock(name) {
   S.block = name; S.draft = null; S.selSeg = null; S.session = false; select(null);
+  S.skm = null; S.reCycle = null;
   if (S.plan.blocks.find((b) => b.name === name)?.blank) { if (S.tool === 'sketch') startBlankDraft(); }
+  else if (S.tool === 'sketch' && !S.settings.editDraw) S.tool = 'walls'; // чертёж открыли — сразу обмер стен
   syncToolUI();
   renderBlocks(); updateDraftBar(); save(); draw();
 }
@@ -3311,8 +3317,9 @@ function setFocus(on) {
     if (isBlank()) { if (S.tool !== 'sketch') setTool('sketch'); startBlankDraft(); }
     else {
       if (S.tool !== 'walls') setTool('walls');
-      S.session = true; S.sheetFull = false;
-      if (!S.selSeg) gotoSeg(1, true, true);
+      S.sheetFull = false;
+      if (S.selSeg) S.session = true; // стену не выбираем сами — нажмите на комнату
+      else hint('Нажмите на комнату — начнём замер');
     }
     try { document.documentElement.requestFullscreen?.().catch(() => {}); } catch (e) { /* iPhone не поддерживает — достаточно скрыть панели */ }
   } else {
@@ -3338,7 +3345,8 @@ function busy(on, text) { $('busy').hidden = !on; if (text) $('busyText').textCo
 let listScope = 'floor';
 function listItems() {
   return S.items
-    .filter((i) => i.kind !== 'sketch' && i.kind !== 'open')
+    .filter((i) => i.kind !== 'sketch' && i.kind !== 'open' && i.kind !== 'text')
+    .filter((i) => i.kind !== 'seg' || i.key?.startsWith('sk:') || segInfo(i))
     .filter((i) => listScope === 'all' || (i.block === S.block && (listScope === 'block' || i.floor === S.floor)))
     .sort((a, b) => a.block.localeCompare(b.block, 'ru') || b.floor - a.floor || (a.kind === 'seg') - (b.kind === 'seg') || sortNo(a) - sortNo(b));
 }
@@ -4032,7 +4040,7 @@ async function loadPlanFile(file) {
     }
     else {
       busy(true, 'Загрузка модуля DWG (один раз, ~8 МБ)…');
-      const { parseCadFile } = await import('./cad.js?v=2.10.0');
+      const { parseCadFile } = await import('./cad.js?v=2.10.1');
       busy(true, 'Разбор чертежа и поиск блоков…');
       plan = await parseCadFile(await file.arrayBuffer(), file.name, BASE);
     }
@@ -4475,6 +4483,9 @@ function bindEntry() {
 
 /* ---------- меню ---------- */
 function bindMenu() {
+  // время открытия любого окна — чтобы «клик» от того же касания не закрывал его сразу
+  const mo = new MutationObserver((recs) => { for (const r of recs) if (!r.target.hidden) r.target._openT = Date.now(); });
+  for (const m of document.querySelectorAll('.modal')) mo.observe(m, { attributes: true, attributeFilter: ['hidden'] });
   for (const m of document.querySelectorAll('.modal')) {
     m.addEventListener('click', (e) => {
       if (e.target.closest('[data-close]')) { m.hidden = true; return; }

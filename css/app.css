@@ -49,7 +49,7 @@ button { cursor: pointer; border: 0; background: none; }
 .blocks { display: flex; gap: 6px; overflow-x: auto; flex: 1; scrollbar-width: none; padding: 2px; }
 .blocks::-webkit-scrollbar { display: none; }
 .blocks button {
-  min-width: 40px; height: 36px; padding: 0 12px; border-radius: 10px;
+  flex: none; min-width: 40px; height: 36px; padding: 0 12px; border-radius: 10px;
   background: rgba(255,255,255,.08); color: #cfd8ea; font-weight: 700; font-size: 16px; white-space: nowrap;
 }
 .blocks button.on { background: #fff; color: var(--top); }
@@ -472,11 +472,13 @@ body.focus .mini { top: calc(10px + var(--safeT)); }
   /* кнопки справа на плане — мельче и плотнее */
   .flt { width: 40px; height: 40px; border-radius: 12px; right: 8px; }
   .flt svg { width: 19px; height: 19px; }
-  .fit { bottom: 8px; } .orthoT { bottom: 52px; } .snapT { bottom: 96px; } .focusT { bottom: 140px; } .polarT { bottom: 184px; } .rotT { bottom: 228px; } .rot90T { bottom: 272px; } .editT { bottom: 316px; }
+  /* низкий экран: кнопки справа в две колонки, чтобы не залезали под шапку */
+  .fit { bottom: 8px; } .orthoT { bottom: 52px; } .snapT { bottom: 96px; } .focusT { bottom: 140px; }
+  .polarT { bottom: 8px; right: 52px; } .rotT { bottom: 52px; right: 52px; } .rot90T { bottom: 96px; right: 52px; } .editT { bottom: 140px; right: 52px; }
   .hud { right: 56px; }
   .compass { right: 56px; top: auto; bottom: 8px; }
   /* левый пульт — у нижнего края, мини-карта справа от него */
-  .dirPad { top: auto !important; bottom: 8px !important; gap: 4px; }
+  .dirPad { top: auto !important; bottom: 8px !important; gap: 4px; height: calc(100% - 64px); flex-wrap: wrap; justify-content: flex-end; align-content: flex-start; }
   .dirPad .dRow button, .dirPad .laserBtn { width: 44px; height: 42px; }
   .mini { left: 62px; width: 92px; height: 92px; }
   .sheet { left: auto; width: min(420px, 100%); max-height: 100%; border-radius: 20px 0 0 0; }
@@ -574,3 +576,4 @@ body.focus .openPad .doneBtn { height: calc(var(--b) + 8px); }
 .projChip small { font-size: 10px; font-weight: 600; color: var(--ink2); }
 .projChip.on { border-color: var(--accent2); background: rgba(31,111,235,.1); color: var(--accent2); }
 .projBtns { gap: 8px; }
+
