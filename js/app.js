@@ -1,10 +1,10 @@
-import { Disto } from './disto.js?v=2.9.2';
-import { DxfWriter } from './dxf.js?v=2.9.2';
-import { buildWalls, asBuilt } from './walls.js?v=2.9.2';
-import { canvasesToPdf } from './pdf.js?v=2.9.2';
-import { zipOne, zipMany } from './zip.js?v=2.9.2';
+import { Disto } from './disto.js?v=2.10.0';
+import { DxfWriter } from './dxf.js?v=2.10.0';
+import { buildWalls, asBuilt } from './walls.js?v=2.10.0';
+import { canvasesToPdf } from './pdf.js?v=2.10.0';
+import { zipOne, zipMany } from './zip.js?v=2.10.0';
 
-const VERSION = '2.9.2';
+const VERSION = '2.10.0';
 const EMPTY_PLAN = () => ({ name: 'Проект', unit: 'cm', blocks: [] });
 // если страница и скрипт из разных версий (кэш браузера) — недостающий элемент не роняет приложение
 const $missing = new Map();
@@ -1003,7 +1003,7 @@ function local(e) { const r = cv.getBoundingClientRect(); return { x: e.clientX 
 cv.addEventListener('pointerdown', (e) => {
   lastPtrType = e.pointerType || 'touch';
   if (!blk()) { openNewSheet(); return; }
-  cv.setPointerCapture(e.pointerId);
+  try { cv.setPointerCapture(e.pointerId); } catch (er) { /* */ }
   const p = local(e);
   ptrs.set(e.pointerId, p);
   if (ptrs.size === 2) {
@@ -1013,13 +1013,6 @@ cv.addEventListener('pointerdown', (e) => {
     return;
   }
   if (ptrs.size > 2) return;
-  if (S.tool === 'walls' && S.selSeg && !S.draft) {
-    const sh = slopeHandle();
-    if (sh) {
-      const q = w2s(sh.ex, sh.ey);
-      if (Math.hypot(q.x - p.x, q.y - p.y) < 26) { gesture = { type: 'slope', sh, start: p, moved: false }; return; }
-    }
-  }
   if (S.turnArm) { pushUndo(); const t = turnToward(p.x, p.y); if (t) toast('Поворот: ' + t, true); gesture = { type: 'turn', start: p, moved: true }; requestDraw(); return; }
   // черчение пальцем: держите палец — видно линию, длину и привязки; отпустили — точка встала (двигать план — двумя пальцами)
   if (S.tool === 'sketch' && S.draft && !S.draft.auto && draftFrom() && !S.openArm && e.pointerType !== 'mouse') {
@@ -1054,6 +1047,7 @@ cv.addEventListener('pointermove', (e) => {
     const d = Math.hypot(a.x - b.x, a.y - b.y);
     const c = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
     const k = d / gesture.d;
+    S.viewFollow = false; // двигаете сами — вид больше не подстраивается
     const v0 = gesture.v, v = V();
     v.s = v0.s * k;
     v.ox = c.x - (gesture.c.x - v0.ox) * k;
@@ -1083,6 +1077,7 @@ cv.addEventListener('pointermove', (e) => {
     return;
   }
   if (gesture.type === 'pan') {
+    S.viewFollow = false;
     const v = V(); v.ox = gesture.v.ox + dx; v.oy = gesture.v.oy + dy;
     if (S.draft && e.pointerType === 'mouse') S.draft.hover = snap(p.x, p.y, draftFrom());
     requestDraw();
@@ -1174,10 +1169,15 @@ function tap(p) {
       else if (!hasDrawing()) toast('Нажмите на стену нарисованной комнаты', true);
       return;
     }
-    if (S.session) { selectSeg(sg.key); return; }
-    selectSeg(sg.key);
+    if (S.settings.editDraw) { startEditDraw(sg.key); return; }
+    if (S.session) { selectSeg(sg.key, true); return; }
+    selectSeg(sg.key, true);
     const was = segItem(sg.key);
     if (was?.value != null) { toast(`Перемер: было ${fmt(was.value)} м — меряйте лазером. Нажмите мимо — выйти`, true); return; }
+    if (curItems().some((i) => i.kind === 'seg' && i.value != null)) { // замер уже идёт — сразу, без вопроса
+      S.session = true; S.settings.autoNext = true; S.sheetFull = false; refreshSheet(); draw();
+      hint(`Комната ${sg.room} · стена ${sg.wall} из ${sg.of} — меряйте лазером`); return;
+    }
     ask(`Начинаем замер?\nКомната ${sg.room}, стена ${sg.wall} из ${sg.of}. Замеры с лазера будут записываться автоматически, стена за стеной, затем соседние комнаты.`, 'Да, начать').then((yes) => {
       if (!yes) return;
       S.session = true; S.settings.autoNext = true; S.sheetFull = false;
@@ -1211,6 +1211,12 @@ function tap(p) {
     }
   } else if (S.tool === 'sketch') {
     S.viewFollow = false; // рисуют пальцем — план не двигаем, иначе следующая точка «уедет»
+    // правка: нажали на другую комнату чертежа — текущую заканчиваем, ту начинаем
+    if (S.settings.editDraw && hasDrawing() && (!S.draft || S.draft.guide) && !S.skm) {
+      const sg2 = pickSeg(p.x, p.y) || pickRoomWall(p.x, p.y);
+      if (sg2 && (!S.draft || !(skItem()?.dirs.length))) { S.draft = null; startEditDraw(sg2.key); return; }
+      if (sg2 && S.draft?.guide && sg2.room !== S.draft.guide.no) { finishSketch(false); startEditDraw(sg2.key); return; }
+    }
     const d = S.draft;
     const nSeg = skItem()?.dirs.length || 0;
     if (!d || (nSeg === 0 && d.auto)) {
@@ -1294,6 +1300,7 @@ function skAddSeg(dirDeg, lenM, measured) {
   if (!it) {
     pushUndo();
     it = { id: uid(), kind: 'sketch', start: [d.pts[0], d.pts[1]], dirs: [], lens: [], dlens: [], pts: [d.pts[0], d.pts[1]], block: S.block, floor: S.floor, t: Date.now() };
+    if (d.guide) { it.replaces = d.guide.pi; it.roomNo = d.guide.no; } // перечерчиваем комнату чертежа — старый контур скрывается
     if (d.auto) it.autoStart = true; // начало поставлено автоматически (лазером без нажатия)
     if (d.corner) it.cornerOf = d.corner; // начата из угла соседней комнаты
     S.items.push(it); d.itemId = it.id;
@@ -1371,12 +1378,14 @@ function closeSketch(it, viaTap) {
   if (open >= 0) { startSkm(it, open); toast(`Комната замкнута — замер: стена ${open + 1} из ${it.dirs.length}`); }
   else {
     toast(`Комната замкнута · S ${fmt(polyArea(it.pts) * unitM() * unitM())} м²` + (it.gap >= 0.005 ? ` · невязка ${fmt(it.gap)} м` : ''));
-    afterRoomDone();
+    afterRoomDone(it);
   }
   draw();
 }
-function afterRoomDone() {
+function afterRoomDone(it) {
   S.skm = null;
+  // перечерченная комната чертежа — обратно к чертежу: стоим на месте, следующую комнату выбираете сами
+  if (it?.replaces != null && hasDrawing()) { S.draft = null; S.tool = 'walls'; S.session = false; S.selSeg = null; syncToolUI(); hint('Комната готова · нажмите на следующую комнату'); return; }
   if (isBlank() && S.tool === 'sketch') { startBlankDraft(); S.sketchRel = 's'; } // вид не прыгает — план остаётся на месте
 }
 /** Ближайший угол начерченных комнат этажа (экран, px) */
@@ -1434,9 +1443,7 @@ function skmRecord(meters) {
   if (next < 0) {
     toast(`Обмерено · S ${fmt(polyArea(it.pts) * unitM() * unitM())} м²` + (it.closed && it.gap >= 0.005 ? ` · невязка ${fmt(it.gap)} м` : ''));
     // скопированный этаж: сразу к следующей комнате, где ещё нет замеров
-    const nx = curItems().find((o) => o.kind === 'sketch' && o.dirs && o.id !== it.id && o.lens.some((l) => l == null) && o.noDims);
-    if (nx) { const k0 = nx.lens.findIndex((l) => l == null); startSkm(nx, k0); toast(`Обмерено. Следующая комната — стена ${k0 + 1} из ${nx.dirs.length}`, true); draw(); return true; }
-    afterRoomDone();
+    afterRoomDone(it);
   } else { S.skm.i = next; toast(`${fmt(meters)} м → стена ${next + 1} из ${n}`); }
   draw();
   return true;
@@ -1467,16 +1474,21 @@ function pickSketchSeg(sx, sy, closedOnly, tol = 18) {
 function sketchAppend(meters) {
   const gd = gyroDir();
   const prevDir = sketchLastDir();
-  const dir = gd ?? prevDir + REL[S.sketchRel || 's'];
+  const d = S.draft;
+  let dir = gd ?? prevDir + REL[S.sketchRel || 's'];
+  if (d?.guide && gd == null) dir = guideNextDir(); // правка: по чертежу, пока не нажали стрелку
+  if (d?.guide) { if (d.rel) d.dev = true; d.rel = null; }
   const it = skAddSeg(dir, meters, true);
   if (GYRO.on && GYRO.h != null) GYRO.last = { h: GYRO.h, id: it.id }; // телефон сейчас смотрит вдоль этой стены
   feedback();
-  toast(`${fmt(meters)} м · ` + (gd != null ? relText(normDeg(gd - prevDir)) + ' (по телефону)' : { l: 'налево', s: 'прямо', r: 'направо' }[S.sketchRel || 's']));
-  // вернулись точно в начало — комната замкнута сама
+  toast(`${fmt(meters)} м · ` + (gd != null ? relText(normDeg(gd - prevDir)) + ' (по телефону)' : d?.guide ? relText(normDeg(dir - prevDir)) : { l: 'налево', s: 'прямо', r: 'направо' }[S.sketchRel || 's']));
+  // вернулись точно в начало — комната замкнута сама (в правке — если пришли почти в начало, ≤ 25 см)
   if (it.dirs.length >= 3) {
     const n = it.pts.length;
     const gap = Math.hypot(it.pts[n - 2] - it.start[0], it.pts[n - 1] - it.start[1]) * unitM();
-    if (gap < 0.005) { closeSketch(it, false); return; }
+    // правка без отступлений от чертежа: все его стены промеряны — комната замыкается сама
+    const allGuide = d?.guide && !d.dev && it.dirs.length === d.guide.dirs.length;
+    if (gap < (d?.guide ? 0.25 : 0.005) || allGuide) { if (d?.guide) feedback('done'); closeSketch(it, false); return; }
   }
   draw();
 }
@@ -1707,16 +1719,21 @@ function recordSeg(key, meters, src) {
     const nx = roomW.segs[(i + 1) % roomW.segs.length];
     save();
     if (!nx || nx.key === S.reCycle.start) {
-      S.reCycle = null; feedback('done'); toast(`Комната ${sg.room} перемерена ✓`, true);
-      if (S.settings.autoNext) gotoSeg(1, true); else { refreshSheet(); draw(); }
+      S.reCycle = null; feedback('done'); roomFinished(`Комната ${sg.room} перемерена ✓`);
     } else { feedback(); selectSeg(nx.key, true); }
     return;
   }
   feedback(roomDone ? 'done' : undefined);
-  if (roomDone) toast(`Комната ${sg.room} обмерена ✓ Стен: ${roomW.segs.length}`, true);
   save();
+  if (roomDone) { roomFinished(`Комната ${sg.room} обмерена ✓ Стен: ${roomW.segs.length}`); return; }
   if (S.settings.autoNext) { gotoSeg(1, true); maybeAskTurn(); }
   else { refreshSheet(); draw(); }
+}
+/** Комната обмерена — замер завершён, вид остаётся на месте; дальше пользователь сам выбирает комнату */
+function roomFinished(msg) {
+  S.session = false; S.reCycle = null; S.turnArm = false;
+  selectSeg(null, true);
+  toast(msg + ' · Нажмите на следующую комнату', true);
 }
 function selectSeg(key, noZoom) {
   const W = wallsOf();
@@ -1942,7 +1959,7 @@ function drawWalls(c, b, v, pal, opts = {}) {
     const rot = rot0(Math.atan2(e.y - a.y, e.x - a.x));
     labels.push(() => pill(c, (a.x + e.x) / 2 + nx * 19, (a.y + e.y) / 2 + ny * 19,
       `${it?.value != null ? fmt(it.value) : '?'}  · черт. ${fmt(it?.design ?? selSg.len)}`, pal.accent2, '#fff', { rot, size: 12 }));
-    const h = slopeHandle();
+    const h = null; // ручка уклона убрана — палец свободно двигает план (угол — кнопкой «°»)
     if (h) labels.push(() => {
       const p = w2s(h.ex, h.ey, v), s0 = w2s(h.sx, h.sy, v);
       c.strokeStyle = pal.accent2; c.lineWidth = 1.5; c.setLineDash([4, 4]);
@@ -2439,6 +2456,47 @@ function drawGyroPreview(c, v) {
   pill(c, lx, ly, '📱 ' + relText(gd - sketchLastDir()), '#1f6feb', '#fff', { size: 12 });
   c.restore();
 }
+/** Правка чертежа: направление следующей стены — по стрелке, если нажали, иначе по чертежу; стены сверх чертежа — поворот налево (против часовой) */
+function guideNextDir() {
+  const d = S.draft, n = skItem()?.dirs.length || 0, prev = sketchLastDir();
+  if (n === 0) return d.guide.dirs[0];
+  if (d.rel) return prev + REL[d.rel];
+  return n < d.guide.dirs.length ? d.guide.dirs[n] : prev + 90;
+}
+/** Кнопка «Правка»: вкл — нажали на комнату чертежа, и она сразу чертится заново по стрелкам и лазеру; выкл — обычный замер */
+function toggleEditDraw() {
+  S.settings.editDraw = !S.settings.editDraw; save(); syncEditBtns();
+  if (S.settings.editDraw) {
+    if (S.tool === 'walls' && S.selSeg) { startEditDraw(S.selSeg); return; }
+    if (S.tool !== 'walls' && hasDrawing() && !S.draft && !S.skm) { S.tool = 'walls'; syncToolUI(); }
+    toast('Правка: нажмите на стену комнаты — с неё она чертится заново: лазер + стрелки', true);
+  } else {
+    const it = skItem();
+    if (S.draft?.guide) {
+      if (it?.dirs?.length) finishSketch(false); else S.draft = null;
+      if (hasDrawing() && !S.skm) { S.tool = 'walls'; syncToolUI(); }
+    }
+    toast('Правка выключена — обычный замер по чертежу', true);
+  }
+  draw();
+}
+function syncEditBtns() {
+  for (const id of ['btnEditD', 'fsEdit', 'mEdit']) $(id)?.classList.toggle('on', !!S.settings.editDraw);
+}
+function startEditDraw(key) {
+  const W = wallsOf(), sg = W.byKey.get(key); if (!sg) return;
+  const room = W.rooms.find((r) => r.no === sg.room); if (!room) return;
+  const sp = roomAsBuilt(room).segPts, n = sp.length;
+  const k = Math.max(0, sp.findIndex((q) => q.seg.key === key));
+  const dirs = [];
+  for (let j = 0; j < n; j++) { const q = sp[(k + j) % n]; dirs.push((Math.atan2(q.ey - q.sy, q.ex - q.sx) * 180) / Math.PI); }
+  S.session = false; S.selSeg = null; S.turnArm = false; S.skm = null; S.reCycle = null;
+  S.tool = 'sketch'; syncToolUI();
+  S.draft = { kind: 'sketch', pts: [sp[k].sx, sp[k].sy], guide: { dirs, pi: room.pi, no: room.no }, rel: null };
+  S.viewFollow = false;
+  save(); draw();
+  hint(`Комната ${room.no} заново: меряйте лазером. Стена идёт по чертежу; другой поворот — стрелкой перед замером`);
+}
 function sketchLastDir() {
   const it = skItem();
   if (it?.dirs.length) return it.dirs[it.dirs.length - 1];
@@ -2453,6 +2511,8 @@ function onRel(r) {
       it.dirs[i] = Math.round(normDeg(skPrevDir(it, i) + REL[r]) * 100) / 100;
       rebuildSketch(it); save(); draw();
     }
+  } else if (S.tool === 'sketch' && S.draft?.guide) {
+    S.draft.rel = S.draft.rel === r ? null : r; // ещё раз — снова «по чертежу»
   } else if (S.tool === 'sketch') {
     S.sketchRel = r;
     if (!S.draft) hint('Нажмите на план — начало линии');
@@ -2492,7 +2552,8 @@ function syncMbar() {
   $('dpad').hidden = true;
   if (!mode) return;
   const isW = mode === 'walls';
-  for (const id of ['mPrev', 'mNext', 'mMerge', 'mMore', 'mShape', 'mTurn', 'mEdit']) $(id).hidden = !isW;
+  for (const id of ['mPrev', 'mNext', 'mMerge', 'mMore', 'mShape', 'mTurn']) $(id).hidden = !isW;
+  $('mEdit').hidden = !hasDrawing();
   $('mShape').classList.toggle('on', !!S.settings.shapeLock);
   $('mTurn').classList.toggle('on', !!S.turnArm);
   $('mClose').hidden = true;
@@ -2516,10 +2577,11 @@ function syncMbar() {
     } else {
       const it = skItem();
       const n = it?.dirs.length || 0;
-      $('mTitle').textContent = S.draft ? (n ? `Линия · стен ${n}` : 'Начало линии стоит — направление + лазер') : 'Нажмите на план — начало линии';
+      $('mTitle').textContent = S.draft?.guide ? `Правка К${S.draft.guide.no} · стена ${n + 1} · ${S.draft.rel ? 'по стрелке' : 'по чертежу'}` : S.draft ? (n ? `Линия · стен ${n}` : 'Начало линии стоит — направление + лазер') : 'Нажмите на план — начало линии';
       const l = n ? it.lens[n - 1] ?? it.dlens[n - 1] : null;
       $('mVal').textContent = l != null ? fmt(l) + ' м' : '';
       on = S.sketchRel;
+      if (S.draft?.guide) on = S.draft.rel || (n ? relOf(normDeg(guideNextDir() - sketchLastDir())) : null);
       const gd = gyroDir();
       if (gd != null) { const rr = Math.round(normDeg(gd - sketchLastDir())); on = rr === 0 ? 's' : rr === 90 ? 'l' : rr === -90 ? 'r' : null; }
     }
@@ -2532,7 +2594,9 @@ function bindMbar() {
   $('mUndo').onclick = () => (S.tool === 'sketch' && S.draft ? sketchUndo() : doUndo());
   $('mRedo').onclick = doRedo;
   $('mTurn').onclick = () => $('btnTurn').click();
-  $('mEdit').onclick = $('fsEdit').onclick = editRoomShape;
+  $('mEdit').onclick = $('fsEdit').onclick = toggleEditDraw;
+  $('btnEditD').onclick = toggleEditDraw;
+  syncEditBtns();
   $('mShape').onclick = $('fsShape').onclick = () => {
     S.settings.shapeLock = !S.settings.shapeLock; save(); syncMbar(); syncOpenPad(); draw();
     toast(S.settings.shapeLock ? 'Строго по форме: стены доводятся до соседней линии чертежа, без невязки' : 'Форма выключена: стены по замеру, невязка видна', true);
@@ -2982,7 +3046,9 @@ function syncOpenPad() {
   $('btnTurn').classList.toggle('on', !!S.turnArm);
   $('fsShape').classList.toggle('on', !!S.settings.shapeLock);
   $('fsShape').hidden = !(S.tool === 'walls' && hasDrawing());
-  $('fsEdit').hidden = !(S.tool === 'walls' && S.selSeg);
+  $('fsEdit').hidden = !hasDrawing();
+  $('btnEditD').hidden = !hasDrawing();
+  syncEditBtns();
 }
 /** Направление текущей линии/стены (градусы) — для поворота плана */
 function currentDir() {
@@ -3168,8 +3234,9 @@ function bindTools() {
   for (const b of $('tools').querySelectorAll('[data-tool]')) b.onclick = () => { setTool(b.dataset.tool); pop.hidden = true; };
   $('btnList').onclick = () => { pop.hidden = true; $('menuModal').hidden = true; renderList(); $('listModal').hidden = false; };
   $('btnAreas').onclick = () => { pop.hidden = true; $('menuModal').hidden = true; renderAreas(); $('areasModal').hidden = false; };
-  $('btnShare').onclick = () => { pop.hidden = true; $('menuModal').hidden = true; openShare(); };
-  $('btnReport').onclick = () => { pop.hidden = true; openShare(); };
+  // одна кнопка «Отправить»: PDF и DXF всех этажей + файл проекта — одним разом в Telegram
+  $('btnShare').onclick = () => { pop.hidden = true; $('menuModal').hidden = true; shareKind('all', 'share'); };
+  $('btnReport').onclick = () => { pop.hidden = true; shareKind('all', 'share'); };
   $('btnDocs').onclick = () => { pop.hidden = true; $('menuModal').hidden = true; renderDocs(); $('docsModal').hidden = false; };
   for (const b of $('snaps').children) b.onclick = () => {
     const k = b.dataset.snap;
@@ -3965,7 +4032,7 @@ async function loadPlanFile(file) {
     }
     else {
       busy(true, 'Загрузка модуля DWG (один раз, ~8 МБ)…');
-      const { parseCadFile } = await import('./cad.js?v=2.9.2');
+      const { parseCadFile } = await import('./cad.js?v=2.10.0');
       busy(true, 'Разбор чертежа и поиск блоков…');
       plan = await parseCadFile(await file.arrayBuffer(), file.name, BASE);
     }
@@ -4437,7 +4504,7 @@ function bindMenu() {
     for (const o of $('listScope').children) o.classList.toggle('on', o === b);
     renderList();
   };
-  $('listShare').onclick = () => { $('listModal').hidden = true; openShare(); };
+  $('listShare').onclick = () => { $('listModal').hidden = true; shareKind('all', 'share'); };
   for (const b of $('shareMode').children) b.onclick = () => {
     shareMode = b.dataset.mode;
     for (const o of $('shareMode').children) o.classList.toggle('on', o === b);
@@ -4448,7 +4515,6 @@ function bindMenu() {
   $('areasPdf').onclick = () => shareKind('tg', 'share');
   $('areasPdfSave').onclick = () => shareKind('pdf', 'save');
   $('filePlan').onchange = (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) loadPlanFile(f); };
-  $('btnSavePlans').onclick = () => $('btnBackup').click();
   for (const [id, key] of [['setObj', 'objName']]) {
     $(id).value = S.settings[key] || '';
     $(id).oninput = (e) => { S.settings[key] = e.target.value.trim(); save(); };
@@ -4474,7 +4540,6 @@ function bindMenu() {
   const wm = $('setWallMin');
   wm.value = fmt(S.settings.wallMin);
   wm.onchange = () => { const n = parseNum(wm.value); S.settings.wallMin = n >= 0 ? n : 0.15; wm.value = fmt(S.settings.wallMin); resetPrep(); save(); draw(); };
-  $('btnBackup').onclick = () => deliver(projectName(), projectBlob(), 'save');
   $('fileProject').onchange = (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) f.text().then((t) => openProject(JSON.parse(t))).catch((err) => notice('Файл не подходит: ' + err.message)); };
   $('fileBackup').onchange = async (e) => {
     const f = e.target.files[0]; e.target.value = ''; if (!f) return;
@@ -4599,6 +4664,6 @@ async function init() {
     $('homeTip').hidden = false;
     $('homeTipClose').onclick = () => { $('homeTip').hidden = true; try { localStorage.setItem('tipHome', '1'); } catch (e) { /* */ } };
   }
-  window.__app = { S, onMeasure, draw, w2s: (x, y) => w2s(x, y), sketchSegs, GYRO, wallsOf, segItem, roomAsBuilt, selectSeg, doUndo, doRedo, V, editRoomShape }; // для отладки
+  window.__app = { S, onRel, startEditDraw, toggleEditDraw, onMeasure, draw, w2s: (x, y) => w2s(x, y), sketchSegs, GYRO, wallsOf, segItem, roomAsBuilt, selectSeg, doUndo, doRedo, V, editRoomShape }; // для отладки
 }
 init();

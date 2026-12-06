@@ -376,6 +376,7 @@ body.focus .compass { top: calc(48px + var(--safeT)); }
 .polarT b { font-size: 13px; }
 .rotT { bottom: 316px; }
 .rot90T { bottom: 368px; }
+.editT { bottom: 420px; }
 body.focus .dirPad:not([hidden]) { display: flex !important; }
 
 /* крупные кнопки «закрыть» */
@@ -471,7 +472,7 @@ body.focus .mini { top: calc(10px + var(--safeT)); }
   /* кнопки справа на плане — мельче и плотнее */
   .flt { width: 40px; height: 40px; border-radius: 12px; right: 8px; }
   .flt svg { width: 19px; height: 19px; }
-  .fit { bottom: 8px; } .orthoT { bottom: 52px; } .snapT { bottom: 96px; } .focusT { bottom: 140px; } .polarT { bottom: 184px; } .rotT { bottom: 228px; } .rot90T { bottom: 272px; }
+  .fit { bottom: 8px; } .orthoT { bottom: 52px; } .snapT { bottom: 96px; } .focusT { bottom: 140px; } .polarT { bottom: 184px; } .rotT { bottom: 228px; } .rot90T { bottom: 272px; } .editT { bottom: 316px; }
   .hud { right: 56px; }
   .compass { right: 56px; top: auto; bottom: 8px; }
   /* левый пульт — у нижнего края, мини-карта справа от него */
