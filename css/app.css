@@ -577,3 +577,34 @@ body.focus .openPad .doneBtn { height: calc(var(--b) + 8px); }
 .projChip.on { border-color: var(--accent2); background: rgba(31,111,235,.1); color: var(--accent2); }
 .projBtns { gap: 8px; }
 
+
+/* ---------- редактор линий ---------- */
+.edBar { position: absolute; left: 0; right: 0; bottom: 0; z-index: 30; background: var(--card); border-top: 1px solid var(--line);
+  box-shadow: 0 -6px 18px rgba(15,23,42,.10); padding: 6px 6px max(6px, var(--safeB)); display: flex; flex-direction: column; gap: 5px; }
+.edTop { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-height: 30px; }
+.edPrompt { flex: 1 1 200px; font-size: 13.5px; line-height: 1.3; color: var(--ink); font-weight: 600; padding: 0 4px; }
+.edOpts { display: flex; gap: 5px; flex-wrap: wrap; }
+.edOpts button { height: 34px; padding: 0 11px; border-radius: 10px; background: var(--bg); color: var(--ink); font-weight: 700; font-size: 14px; }
+.edOpts button.on { background: #dbeafe; color: #1d4ed8; }
+.edOpts button.end { background: var(--accent); color: #fff; }
+.edRow { display: flex; gap: 5px; overflow-x: auto; scrollbar-width: none; padding-bottom: 1px; }
+.edRow::-webkit-scrollbar { display: none; }
+.edRow button { flex: none; min-width: 54px; height: 50px; padding: 3px 7px; border-radius: 12px; background: var(--bg); color: var(--ink);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 11px; font-weight: 600; gap: 1px; }
+.edRow button b { font-size: 18px; line-height: 1; font-weight: 700; }
+.edOps button { background: #eef4ff; color: #1d4ed8; }
+.edOps button.on { background: #fff1e6; color: #c2410c; }
+.edRow button.danger { background: #fee2e2; color: #b91c1c; }
+.edRow button.exit { background: var(--accent); color: #fff; }
+.edRow button:active, .edOpts button:active { transform: scale(.95); }
+body.editing .dirPad, body.editing .openPad, body.editing .sheet, body.editing .mbar, body.editing .draftbar, body.editing .dpad { display: none !important; }
+body.editing .flt, body.editing .fit { transform: translateY(calc(-1 * var(--edH, 130px) + 0px)); }
+body.editing .hint, body.editing .rotT { display: none !important; }
+body.focus .edBar:not([hidden]) { display: flex !important; }
+@media (orientation: landscape) and (max-height: 540px) {
+  .edBar { padding: 4px 4px max(4px, var(--safeB)); gap: 4px; }
+  .edRow button { height: 40px; min-width: 48px; font-size: 10px; }
+  .edRow button b { font-size: 15px; }
+  .edPrompt { font-size: 12.5px; }
+  .edOpts button { height: 30px; }
+}

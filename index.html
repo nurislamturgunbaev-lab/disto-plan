@@ -10,7 +10,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
-<link rel="stylesheet" href="css/app.css?v=2.10.1">
+<link rel="stylesheet" href="css/app.css?v=3.0.0">
 </head>
 <body>
 <div id="app">
@@ -31,6 +31,7 @@
       <button data-tool="point"><svg viewBox="0 0 24 24"><circle cx="12" cy="10" r="3" fill="currentColor"/><path d="M12 21s-7-6.5-7-11a7 7 0 0114 0c0 4.5-7 11-7 11z" fill="none" stroke="currentColor" stroke-width="2"/></svg><span>Точка</span></button>
       <button data-tool="line"><svg viewBox="0 0 24 24"><path d="M4 18L20 6M4 14v8M20 2v8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span>Размер</span></button>
       <button data-tool="sketch"><svg viewBox="0 0 24 24"><path d="M4 20l4-1L19 8l-3-3L5 16zM14 7l3 3" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg><span>Чертить</span></button>
+      <button data-tool="edit"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M13 7l4 4" stroke="currentColor" stroke-width="2"/></svg><span>Правка</span></button>
       <button id="btnRect"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="1.5" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M4 5l3 0" stroke="currentColor" stroke-width="0"/></svg><span>Квадрат</span></button>
       <button data-tool="open"><svg viewBox="0 0 24 24"><path d="M3 20h4M17 20h4M7 20V9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M7 9a11 11 0 0110 11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="2 2"/><path d="M3 4h18M3 7h18" stroke="currentColor" stroke-width="1.6"/></svg><span>Двери/окна</span></button>
       <button data-tool="ruler"><svg viewBox="0 0 24 24"><path d="M3 17L17 3l4 4L7 21z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M7 13l2 2M10 10l2 2M13 7l2 2" stroke="currentColor" stroke-width="2"/></svg><span>Рулетка</span></button>
@@ -132,6 +133,12 @@
     <button class="measure" id="btnTrigger" hidden aria-label="Измерить">
       <svg viewBox="0 0 24 24" width="26" height="26"><circle cx="12" cy="12" r="4" fill="currentColor"/><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/></svg>
     </button>
+    <!-- редактор линий «как в AutoCAD»: подсказка/свойства, действия со стеной, команды -->
+    <div class="edBar" id="edBar" hidden>
+      <div class="edTop"><div class="edPrompt" id="edPrompt"></div><div class="edOpts" id="edOpts"></div></div>
+      <div class="edRow edOps" id="edOps" hidden></div>
+      <div class="edRow edCmds" id="edCmds"></div>
+    </div>
     <section class="sheet" id="sheet" hidden>
     <div class="sheetHead">
       <div>
@@ -464,6 +471,6 @@
 <div class="readyBar" id="readyBar" hidden><span>Файл готов: <b id="readyName"></b></span><button class="btn primary" id="readyGo">Отправить</button><button class="ic ghost" onclick="this.parentNode.hidden=true">✕</button></div>
 <div class="busy" id="busy" hidden><div class="spin"></div><span id="busyText">Загрузка…</span></div>
 
-<script type="module" src="js/app.js?v=2.10.1"></script>
+<script type="module" src="js/app.js?v=3.0.0"></script>
 </body>
 </html>

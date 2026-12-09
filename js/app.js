@@ -1,10 +1,12 @@
-import { Disto } from './disto.js?v=2.10.1';
-import { DxfWriter } from './dxf.js?v=2.10.1';
-import { buildWalls, asBuilt } from './walls.js?v=2.10.1';
-import { canvasesToPdf } from './pdf.js?v=2.10.1';
-import { zipOne, zipMany } from './zip.js?v=2.10.1';
+import { Disto } from './disto.js?v=3.0.0';
+import { DxfWriter } from './dxf.js?v=3.0.0';
+import { buildWalls, asBuilt } from './walls.js?v=3.0.0';
+import { canvasesToPdf } from './pdf.js?v=3.0.0';
+import { zipOne, zipMany } from './zip.js?v=3.0.0';
+import { initEditor } from './editor.js?v=3.0.0';
+let ED = null; // редактор линий «как в AutoCAD»
 
-const VERSION = '2.10.1';
+const VERSION = '3.0.0';
 const EMPTY_PLAN = () => ({ name: 'Проект', unit: 'cm', blocks: [] });
 // если страница и скрипт из разных версий (кэш браузера) — недостающий элемент не роняет приложение
 const $missing = new Map();
@@ -119,6 +121,7 @@ function doRedo() {
   if (S.skm && !S.items.find((i) => i.id === S.skm.id)) S.skm = null;
   S.reCycle = null;
   syncMeasureAfterHistory(S.undo[S.undo.length - 1], true);
+  ED?.cleanSel();
   save(); draw(); refreshSheet(); toast('Повторено');
 }
 /** После отмены/повтора текущая стена — та, чей замер изменился */
@@ -158,6 +161,7 @@ function doUndo() {
   if (!S.items.find((i) => i.id === S.selId)) select(null);
   S.reCycle = null; if (S.skm) S.skm.re = null;
   syncMeasureAfterHistory(S.redo[S.redo.length - 1]);
+  ED?.cleanSel();
   save(); draw(); refreshSheet();
   toast('Отменено');
 }
@@ -227,6 +231,7 @@ function onMeasure(meters, src) {
   let target = null;
   const sel = S.items.find((i) => i.id === S.selId);
   if (S.armedId) target = S.items.find((i) => i.id === S.armedId);
+  if (S.tool === 'edit' && ED) { ED.measure(meters); return; }
   if (S.tool === 'sketch') {
     if (S.skm && skmRecord(meters)) return;
     if (!S.draft || !S.draft.pts.length) { toast(`${fmt(meters)} м — сначала нажмите на план (начало линии)`); return; }
@@ -522,7 +527,7 @@ function drawItems(c, v, pal, items, opts = {}) {
   const now = performance.now();
   const sorted = [...items].sort((a, b) => (a.floor === S.floor) - (b.floor === S.floor));
   for (const it of sorted) {
-    if (it.kind === 'seg' || it.kind === 'open' || it.kind === 'text') continue;
+    if (it.kind === 'seg' || it.kind === 'open' || it.kind === 'text' || it.kind === 'hide') continue;
     const other = it.floor !== S.floor;
     const sel = !opts.export && it.id === S.selId;
     c.globalAlpha = other ? 0.28 : 1;
@@ -555,7 +560,7 @@ function drawItems(c, v, pal, items, opts = {}) {
       if (S.settings.layers.dims) sketchLabels(c, it, v, pal, sel ? pal.accent2 : GREEN);
       if (it.closed && S.settings.layers.areas) {
         const cp = polyCentroid(it.pts), q = w2s(cp.x, cp.y, v);
-        const no = curItems().filter((o) => o.kind === 'sketch' && o.closed).indexOf(it) + 1;
+        const no = it.roomNo ?? curItems().filter((o) => o.kind === 'sketch' && o.closed && o.roomNo == null).indexOf(it) + 1; // комната чертежа — её номер
         const done = !it.lens || it.lens.every((x) => x != null);
         pill(c, q.x, q.y, `№${no} · ${fmt(polyArea(it.pts) * unitM() * unitM())} м²${done ? '' : ' *'}`, pal.card, pal.ink, { size: 12, border: done ? GREEN : pal.warn });
       }
@@ -659,6 +664,7 @@ function draw() {
   if (S.settings.layers.openings) drawOpenings(ctx, blk(), v, pal);
   drawItems(ctx, v, pal, visibleItems());
   drawTexts(ctx, S.block, S.floor, v, pal);
+  if (S.tool === 'edit' && ED) ED.draw(ctx, v, pal);
   drawRuler(ctx, v, pal);
   if (S.turnArm) drawTurnTip(ctx, v, pal);
   if (GYRO.on && S.draft) drawGyroPreview(ctx, v);
@@ -731,6 +737,7 @@ function snapSegments() {
   }
   const extra = [];
   for (const it of curItems()) {
+    if (it.id === S.snapSkip) continue; // тянем ручку этой комнаты — к ней самой не липнем
     if (it.kind === 'line') extra.push(it.x, it.y, it.x2, it.y2);
     else if (it.kind === 'sketch') {
       for (let i = 0; i + 3 < it.pts.length; i += 2) extra.push(it.pts[i], it.pts[i + 1], it.pts[i + 2], it.pts[i + 3]);
@@ -756,6 +763,7 @@ const snapModes = () => ({ ...SNAP_DEF, ...(S.settings.snapModes || {}) });
 function trackPoints() {
   const pts = [];
   for (const it of curItems()) {
+    if (it.id === S.snapSkip) continue;
     if (it.kind === 'line') pts.push(it.x, it.y, it.x2, it.y2);
     else if (it.kind === 'sketch' && it.pts) pts.push(...it.pts);
   }
@@ -1014,9 +1022,15 @@ cv.addEventListener('pointerdown', (e) => {
     const [a, b] = [...ptrs.values()];
     gesture = { type: 'pinch', d: Math.hypot(a.x - b.x, a.y - b.y), c: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, v: { ...V() } };
     if (S.draft) S.draft.hover = null;
+    ED?.cancelDrag();
     return;
   }
   if (ptrs.size > 2) return;
+  if (S.tool === 'edit' && ED) {
+    if (ED.down(p)) { gesture = { type: 'ed', start: p }; requestDraw(); return; }
+    gesture = { type: 'pan', start: p, v: { ...V() }, moved: false, t0: Date.now() };
+    return;
+  }
   if (S.turnArm) { pushUndo(); const t = turnToward(p.x, p.y); if (t) toast('Поворот: ' + t, true); gesture = { type: 'turn', start: p, moved: true }; requestDraw(); return; }
   // черчение пальцем: держите палец — видно линию, длину и привязки; отпустили — точка встала (двигать план — двумя пальцами)
   if (S.tool === 'sketch' && S.draft && !S.draft.auto && !S.draft.guide && draftFrom() && !S.openArm && e.pointerType !== 'mouse') {
@@ -1061,6 +1075,7 @@ cv.addEventListener('pointermove', (e) => {
   }
   if (gesture.type === 'turn') { const t = turnToward(p.x, p.y); if (t) toast('Поворот: ' + t, true); requestDraw(); return; }
   if (gesture.type === 'aim') { gesture.last = p; if (S.draft) S.draft.hover = snap(p.x, p.y, draftFrom()); requestDraw(); return; }
+  if (gesture.type === 'ed') { ED.move(p); return; }
   const dx = p.x - gesture.start.x, dy = p.y - gesture.start.y;
   if (!gesture.moved && Math.hypot(dx, dy) < 7) return;
   if (!gesture.moved) { gesture.moved = true; if (gesture.type === 'drag' || gesture.type === 'slope') pushUndo(); }
@@ -1128,6 +1143,8 @@ function endPtr(e) {
   if (g.type === 'slope') { if (g.moved) { save(); hint(''); } draw(); return; }
   if (g.type === 'turn') { save(); draw(); return; }
   if (g.type === 'aim') { if (S.draft) S.draft.hover = null; tap(g.last); draw(); return; }
+  if (g.type === 'ed') { ED.up(p); snapMark = null; draw(); return; }
+  if (g.type === 'pan' && !g.moved && S.tool === 'edit' && ED) { ED.tap(p, { add: Date.now() - (g.t0 || 0) > 450 }); snapMark = null; draw(); return; }
   if (g.type === 'drag') {
     snapMark = null;
     if (g.moved) { save(); refreshSheet(); }
@@ -1664,7 +1681,7 @@ function bindSheet() {
 /* ---------- стены: обмер по отрезкам ---------- */
 /** Комнаты чертежа, которые на этом этаже заменены своей (редактируемой) формой */
 function replacedPis(block, floor) {
-  return new Set(S.items.filter((i) => i.kind === 'sketch' && i.block === block && i.floor === floor && i.replaces != null).map((i) => i.replaces));
+  return new Set(S.items.filter((i) => ((i.kind === 'sketch' && i.replaces != null) || i.kind === 'hide') && i.block === block && i.floor === floor).map((i) => i.replaces ?? i.pi));
 }
 function filterWalls(b, floor) {
   const W = prepBlock(b).walls;
@@ -2485,7 +2502,7 @@ function toggleEditDraw() {
   draw();
 }
 function syncEditBtns() {
-  for (const id of ['btnEditD', 'fsEdit', 'mEdit']) $(id)?.classList.toggle('on', !!S.settings.editDraw);
+  for (const id of ['btnEditD', 'fsEdit', 'mEdit']) $(id)?.classList.toggle('on', S.tool === 'edit');
 }
 function startEditDraw(key) {
   const W = wallsOf(), sg = W.byKey.get(key); if (!sg) return;
@@ -2557,7 +2574,7 @@ function syncMbar() {
   if (!mode) return;
   const isW = mode === 'walls';
   for (const id of ['mPrev', 'mNext', 'mMerge', 'mMore', 'mShape', 'mTurn']) $(id).hidden = !isW;
-  $('mEdit').hidden = !hasDrawing();
+  $('mEdit').hidden = !blk();
   $('mShape').classList.toggle('on', !!S.settings.shapeLock);
   $('mTurn').classList.toggle('on', !!S.turnArm);
   $('mClose').hidden = true;
@@ -2598,8 +2615,9 @@ function bindMbar() {
   $('mUndo').onclick = () => (S.tool === 'sketch' && S.draft ? sketchUndo() : doUndo());
   $('mRedo').onclick = doRedo;
   $('mTurn').onclick = () => $('btnTurn').click();
-  $('mEdit').onclick = $('fsEdit').onclick = toggleEditDraw;
-  $('btnEditD').onclick = toggleEditDraw;
+  $('mEdit').onclick = $('fsEdit').onclick = () => ED.enter();
+  $('btnEditD').onclick = () => ED.enter();
+  S.settings.editDraw = false; // «Правка» теперь — редактор линий
   syncEditBtns();
   $('mShape').onclick = $('fsShape').onclick = () => {
     S.settings.shapeLock = !S.settings.shapeLock; save(); syncMbar(); syncOpenPad(); draw();
@@ -3052,8 +3070,8 @@ function syncOpenPad() {
   $('btnTurn').classList.toggle('on', !!S.turnArm);
   $('fsShape').classList.toggle('on', !!S.settings.shapeLock);
   $('fsShape').hidden = !(S.tool === 'walls' && hasDrawing());
-  $('fsEdit').hidden = !hasDrawing();
-  $('btnEditD').hidden = !hasDrawing();
+  $('fsEdit').hidden = !blk();
+  $('btnEditD').hidden = !blk();
   syncEditBtns();
 }
 /** Направление текущей линии/стены (градусы) — для поворота плана */
@@ -3276,6 +3294,7 @@ function setTool(t) {
   S.sheetFull = false;
   if (t !== 'walls') S.session = false;
   if (t === 'walls' && !S.selSeg) gotoSeg(1, true, true);
+  ED?.sync();
   hint({
     walls: 'Нажмите на стену — начнём замер',
     open: 'Выберите «Дверь» или «Окно» и нажмите на стену',
@@ -3314,7 +3333,8 @@ function setFocus(on) {
   if (on) {
     $('toolsPop').hidden = true;
     if (!blk()) { focusMode = false; document.body.classList.remove('focus'); openNewSheet(); return; }
-    if (isBlank()) { if (S.tool !== 'sketch') setTool('sketch'); startBlankDraft(); }
+    if (S.tool === 'edit') { ED?.sync(); } // в правке — остаёмся в правке
+    else if (isBlank()) { if (S.tool !== 'sketch') setTool('sketch'); startBlankDraft(); }
     else {
       if (S.tool !== 'walls') setTool('walls');
       S.sheetFull = false;
@@ -3345,7 +3365,7 @@ function busy(on, text) { $('busy').hidden = !on; if (text) $('busyText').textCo
 let listScope = 'floor';
 function listItems() {
   return S.items
-    .filter((i) => i.kind !== 'sketch' && i.kind !== 'open' && i.kind !== 'text')
+    .filter((i) => i.kind !== 'sketch' && i.kind !== 'open' && i.kind !== 'text' && i.kind !== 'hide')
     .filter((i) => i.kind !== 'seg' || i.key?.startsWith('sk:') || segInfo(i))
     .filter((i) => listScope === 'all' || (i.block === S.block && (listScope === 'block' || i.floor === S.floor)))
     .sort((a, b) => a.block.localeCompare(b.block, 'ru') || b.floor - a.floor || (a.kind === 'seg') - (b.kind === 'seg') || sortNo(a) - sortNo(b));
@@ -4040,7 +4060,7 @@ async function loadPlanFile(file) {
     }
     else {
       busy(true, 'Загрузка модуля DWG (один раз, ~8 МБ)…');
-      const { parseCadFile } = await import('./cad.js?v=2.10.1');
+      const { parseCadFile } = await import('./cad.js?v=3.0.0');
       busy(true, 'Разбор чертежа и поиск блоков…');
       plan = await parseCadFile(await file.arrayBuffer(), file.name, BASE);
     }
@@ -4403,10 +4423,18 @@ function kpKey(k) {
   else if (kpStr.replace(',', '').length < 7) kpStr = kpStr === '0' ? k : kpStr + k;
   $('kpVal').textContent = kpStr || '0';
 }
-function kpOk() {
+let kpCb = null;
+/** клавиатура для редактора: число → cb(n[, ±1 для угла]) */
+function kpAsk(unitTxt, cb, angle) {
+  kpShow(!!angle); $('kpUnit').textContent = unitTxt; kpCb = cb;
+  $('kpOk').hidden = !!angle; $('kpTurn').hidden = !angle;
+}
+function kpOk(dir) {
   const n = parseNum(kpStr);
   if (n == null || n <= 0) { toast('Введите число, например 2,85'); return; }
+  const cb = kpCb; kpCb = null;
   kpClose();
+  if (cb) { cb(Math.round(n * 10000) / 10000, dir); return; }
   onMeasure(Math.round(n * 10000) / 10000, 'manual');
 }
 function bindEntry() {
@@ -4415,22 +4443,22 @@ function bindEntry() {
   inp.addEventListener('click', (e) => { e.preventDefault(); inp.blur(); kpShow(); });
   inp.addEventListener('focus', () => { inp.blur(); });
   for (const b of $('keypad').querySelectorAll('[data-k]')) b.onclick = () => kpKey(b.dataset.k);
-  $('kpOk').onclick = kpOk;
+  $('kpOk').onclick = () => kpOk();
   $('mini').addEventListener('pointerdown', (e) => {
     e.stopPropagation(); if (!miniMap) return;
     const r = $('mini').getBoundingClientRect(), mm = miniMap;
     const wx = mm.x0 + (e.clientX - r.left - mm.ox) / mm.k, wy = mm.y0 + (mm.H - mm.oy - (e.clientY - r.top)) / mm.k;
     const v = V(); placeWorldAt(v, wx, wy, cv.clientWidth / 2, cv.clientHeight / 2); draw();
   });
-  $('kpLeft').onclick = () => turnLast(1);
-  $('kpRight').onclick = () => turnLast(-1);
+  $('kpLeft').onclick = () => (kpCb ? kpOk(1) : turnLast(1));
+  $('kpRight').onclick = () => (kpCb ? kpOk(-1) : turnLast(-1));
   $('btnTurn').onclick = () => {
     if (S.turnArm) { S.turnArm = false; syncOpenPad(); draw(); return; }
     if (S.tool === 'walls' ? !wallTurnTarget() : !turnTarget()) { toast(S.tool === 'walls' ? 'Сначала нажмите на стену' : 'Сначала начертите линию', true); return; }
     S.openArm = null; S.turnArm = true; syncOpenPad();
     toast('Конец линии синий — нажимайте на экран, куда повернуть. Ещё раз «°» — готово', true); draw();
   };
-  $('kpClose').onclick = kpClose;
+  $('kpClose').onclick = () => { kpCb = null; kpClose(); };
   // в любом поле для чисел: «ю»/«б» (русская раскладка) → запятая
   document.addEventListener('input', (e) => {
     const t = e.target;
@@ -4650,6 +4678,12 @@ async function init() {
   $('draftUndo').onclick = () => sketchUndo();
   $('draftCancel').onclick = () => { S.draft = null; updateDraftBar(); hint(''); draw(); };
   bindSheet(); bindEntry(); bindMenu(); bindTools(); bindMbar(); bindArrange();
+  ED = initEditor({
+    S, V, w2s: (x, y, v) => w2s(x, y, v), screenToWorld: (x, y, v) => screenToWorld(x, y, v), snap, snapMark: () => snapMark,
+    unitM, fmt, uid, rebuildSketch, wallsOf, roomAsBuilt, floorSegMap, pickSeg, pickRoomWall, curItems, hasDrawing,
+    distSeg, pushUndo, save, draw, requestDraw, toast: (t, f) => toast(t, f), hint, feedback, refreshSheet, autoDesign,
+    setTool, startEditDraw, doUndo, doRedo, keypad: kpAsk,
+  });
   $('nsCreate').onclick = () => {
     const f = parseInt($('nsFloor').value, 10);
     if (isNaN(f)) { toast('Укажите этаж'); return; }
@@ -4675,6 +4709,6 @@ async function init() {
     $('homeTip').hidden = false;
     $('homeTipClose').onclick = () => { $('homeTip').hidden = true; try { localStorage.setItem('tipHome', '1'); } catch (e) { /* */ } };
   }
-  window.__app = { S, onRel, startEditDraw, toggleEditDraw, onMeasure, draw, w2s: (x, y) => w2s(x, y), sketchSegs, GYRO, wallsOf, segItem, roomAsBuilt, selectSeg, doUndo, doRedo, V, editRoomShape }; // для отладки
+  window.__app = { S, onRel, startEditDraw, toggleEditDraw, onMeasure, draw, w2s: (x, y) => w2s(x, y), sketchSegs, GYRO, wallsOf, segItem, roomAsBuilt, selectSeg, doUndo, doRedo, V, editRoomShape, get ED() { return ED; } }; // для отладки
 }
 init();
