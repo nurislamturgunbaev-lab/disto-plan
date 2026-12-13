@@ -47,7 +47,7 @@ function poly(it) {
   if (it.dirs) V = it.closed ? P.slice(0, it.dirs.length) : P.slice(0, it.dirs.length + 1);
   const W = it.dirs ? it.dirs.length : it.closed ? V.length : V.length - 1;
   const L = [];
-  for (let k = 0; k < W; k++) L.push(it.dirs ? { dir: it.dirs[k], lens: it.lens[k], dlens: it.dlens?.[k], src: k } : { src: k });
+  for (let k = 0; k < W; k++) L.push(it.dirs ? { dir: it.dirs[k], lens: it.lens[k], dlens: it.dlens?.[k], design: it.designs?.[k], src: k } : { src: k });
   return { V: V.map((p) => p.slice()), L, closed: !!it.closed };
 }
 const cloneP = (P) => ({ V: P.V.map((p) => p.slice()), L: P.L.map((l) => ({ ...l })), closed: P.closed });
@@ -77,6 +77,7 @@ function commit(it, P) {
       dlens.push(Lm);
     }
     it.start = P.V[0].slice(); it.dirs = dirs; it.lens = lens; it.dlens = dlens; it.closed = P.closed;
+    if (it.designs || P.L.some((l) => l.design != null)) it.designs = P.L.map((l) => l.design ?? null);
     A.rebuildSketch(it);
   } else { it.pts = P.V.flat(); it.closed = P.closed; }
   // двери/окна идут за своей стеной
@@ -139,7 +140,7 @@ function opOffsetWall(P, k, delta) {
 }
 function opSplit(P, k, t) {
   const [a, b] = wp(P, k), q = add(a, mul(sub(b, a), t)), kk = wk(P, k), l = P.L[kk];
-  const l1 = { ...l, dirty: true, src: l.src }, l2 = { ...l, dirty: true, src: undefined };
+  const l1 = { ...l, dirty: true, src: l.src, design: undefined }, l2 = { ...l, dirty: true, src: undefined, design: undefined };
   if (l.lens != null) { l1.set = Math.round(l.lens * t * 1000) / 1000; l2.set = Math.round((l.lens - l1.set) * 1000) / 1000; }
   P.V.splice(kk + 1, 0, q);
   P.L.splice(kk, 1, l1, l2);
@@ -242,12 +243,13 @@ function convertRoom(key) {
   const S = A.S, W = A.wallsOf(), sg = W.byKey.get(key); if (!sg) return null;
   const room = W.rooms.find((r) => r.no === sg.room); if (!room) return null;
   const sp = A.roomAsBuilt(room).segPts, m = A.floorSegMap(), u = A.unitM();
-  const it = { id: A.uid(), kind: 'sketch', start: [sp[0].sx, sp[0].sy], dirs: [], lens: [], dlens: [], block: S.block, floor: S.floor, t: Date.now(), replaces: room.pi, roomNo: room.no, closed: !!room.closed };
+  const it = { id: A.uid(), kind: 'sketch', start: [sp[0].sx, sp[0].sy], dirs: [], lens: [], dlens: [], designs: [], block: S.block, floor: S.floor, t: Date.now(), replaces: room.pi, roomNo: room.no, closed: !!room.closed };
   const keyIdx = new Map();
   sp.forEach((q, i) => {
     it.dirs.push(angDeg([q.ex - q.sx, q.ey - q.sy]));
     it.dlens.push(Math.hypot(q.ex - q.sx, q.ey - q.sy) * u);
     const v = m.get(q.seg.key)?.value; it.lens.push(v != null ? v : null);
+    it.designs.push(q.seg.len); // длина по проекту — для цвета «совпало»
     keyIdx.set(q.seg.key, i);
   });
   A.rebuildSketch(it);
@@ -283,7 +285,7 @@ function change(fn, msg) {
   cleanSel();
   A.save(); A.refreshSheet?.(); A.draw(); sync();
   if (msg) A.toast(msg, true);
-  A.feedback();
+  A.feedback('edit');
   return true;
 }
 /** операция над выбранной стеной (одной) */
@@ -293,7 +295,7 @@ function wallOp(fn, msg) {
     const e = editable(sel1()); if (!e) return false;
     const P = poly(e.it); const res = withRot(P, e.k, (Q, kk) => fn(Q, kk, e.it));
     if (res === false) return false;
-    commit(e.it, P);
+    commit(e.it, P); E.last = e.it.id;
     if (typeof res === 'number') E.sel = [{ t: 'sk', id: e.it.id, k: res }];
     return true;
   }, msg);
@@ -336,6 +338,7 @@ function allSegs(skip) {
 
 /* ---------- команды ---------- */
 const CMDS = {
+  line: { t: 'Линия', p: ['Начальная точка — нажмите (на стене, в углу — где угодно)', 'Следующая точка — нажмите, или стрелка + длина (лазер / ⌨)'] },
   frame: { t: 'Рамка', p: 'Проведите рамку пальцем: вправо — то, что целиком внутри; влево — всё, что задето' },
   move: { t: 'Перенести', p: ['Базовая точка — нажмите (привязка к углам)', 'Куда — нажмите, или стрелка + длина (лазер / ⌨)'] },
   copy: { t: 'Копировать', p: ['Базовая точка — нажмите', 'Куда поставить копию — нажмите, или стрелка + длина. Ещё раз — ещё копия'] },
@@ -351,10 +354,11 @@ const CMDS = {
   len: { t: 'Длина', p: 'Длина стены: лазер или ⌨' },
   angle: { t: 'Угол', p: 'Тяните палец — стена поворачивается вокруг якоря (ОРТО / ∠5° помогают). Отпустили — готово' },
 };
+const cmdFrom = (c) => c && (c.base || c.a || (c.pts?.length ? c.pts[c.pts.length - 1] : null));
 function startCmd(name, extra = {}) {
   if (['move', 'copy', 'rotate', 'mirror'].includes(name) && !E.sel.length) { A.toast('Сначала выберите стены или комнату (нажмите / «Рамка»)', true); return; }
   if (['split', 'insert', 'bump', 'len', 'angle'].includes(name) && !(sel1() && sel1().t !== 'ln')) { A.toast('Сначала выберите одну стену', true); return; }
-  E.cmd = { name, step: 0, pts: [], ...extra };
+  E.cmd = { name, step: 0, pts: [], meas: [], ...extra };
   E.hover = null;
   sync(); A.draw();
 }
@@ -374,14 +378,18 @@ function snapPt(sx, sy, from) {
 function aimPt(p) {
   const c = E.cmd;
   if (c && (c.name === 'split' || c.name === 'bump')) { const w = A.screenToWorld(p.x, p.y); return [w.x, w.y]; }
-  return snapPt(p.x, p.y, c?.base || c?.a);
+  return snapPt(p.x, p.y, cmdFrom(c));
 }
 function needsAim() {
   const c = E.cmd; if (!c) return false;
-  return (['move', 'copy', 'rotate', 'mirror'].includes(c.name) && c.step <= 1 && !(c.name === 'rotate' && c.step === 1)) || (c.name === 'bump' && c.step === 0) || c.name === 'split';
+  return (['move', 'copy', 'rotate', 'mirror'].includes(c.name) && c.step <= 1 && !(c.name === 'rotate' && c.step === 1)) || (c.name === 'bump' && c.step === 0) || c.name === 'split' || c.name === 'line';
 }
 function cmdPoint(p) {
   const c = E.cmd;
+  if (c.name === 'line') {
+    if (c.pts.length) c.meas.push(null);
+    c.pts.push(p); c.step = 1; sync(); A.draw(); return;
+  }
   if (c.name === 'move' || c.name === 'copy') {
     if (c.step === 0) { c.base = p; c.step = 1; sync(); return; }
     applyMove(sub(p, c.base)); return;
@@ -403,6 +411,20 @@ function cmdPoint(p) {
     const t = Math.max(0, Math.min(1, projT(p, w.a, w.b)));
     c.s = Math.round(t * len(sub(w.b, w.a)) * A.unitM() * 1000) / 1000; c.step = 1; sync(); return;
   }
+}
+function finishLine(closed) {
+  const c = E.cmd;
+  if (!c || c.pts.length < 2) { endCmd(); return; }
+  if (closed && c.pts.length < 3) { A.toast('Для замыкания нужно 3 точки', true); return; }
+  change(() => {
+    const it = { id: A.uid(), kind: 'sketch', start: c.pts[0].slice(), dirs: [], lens: [], dlens: [], block: A.S.block, floor: A.S.floor, t: Date.now(), closed: !!closed };
+    const L = c.meas.map((m) => ({ dirty: true, set: m ?? undefined }));
+    if (closed) L.push({ dirty: true });
+    commit(it, { V: c.pts.map((q) => q.slice()), L, closed: !!closed });
+    A.S.items.push(it); E.last = it.id; E.sel = [];
+    return true;
+  }, closed ? 'Замкнутая линия готова' : 'Линия готова');
+  endCmd();
 }
 function applyMove(d) {
   const c = E.cmd;
@@ -447,6 +469,12 @@ function takeNumber(m) {
       applyMove(mul(c.dirv, m / A.unitM())); return true;
     }
     if (c.name === 'rotate' && c.step === 1) { applyRotate(m * (c.sign || 1)); return true; }
+    if (c.name === 'line') {
+      if (!c.pts.length) { A.toast('Сначала нажмите начальную точку', true); return true; }
+      if (!c.dirv) { A.toast('Сначала стрелка — куда идёт линия', true); return true; }
+      c.pts.push(add(c.pts[c.pts.length - 1], mul(c.dirv, m / A.unitM()))); c.meas.push(m);
+      A.feedback(); sync(); A.draw(); return true;
+    }
     if (c.name === 'offset' && c.step === 0) { E.offsetD = m; c.step = 1; sync(); A.toast(`Подобие: ${A.fmt(m)} м — выберите стену или комнату`, true); return true; }
     if (c.name === 'insert' && c.step === 1) { const dir = c.dir; endCmd(); wallOp((P, k) => opInsert(P, k, dir(P, k), m, true), `Новая стена ${A.fmt(m)} м`); return true; }
     if (c.name === 'bump' && c.step === 1) { c.w = m; c.step = 2; sync(); return true; }
@@ -471,7 +499,7 @@ function doTrim(p, sx, sy) {
   const r = pickAt(sx, sy); if (!r) return;
   const w = refWall(r); if (!w) return;
   const ts = allSegs(r).map(([c, d]) => segInter(w.a, w.b, c, d)).filter((q) => q && q.u >= -1e-6 && q.u <= 1 + 1e-6 && q.t > 1e-4 && q.t < 1 - 1e-4).map((q) => q.t).sort((x, y) => x - y);
-  if (!ts.length) { A.toast('Здесь линия ничего не пересекает', true); return; }
+  if (!ts.length && r.t === 'ln') { A.toast('Здесь линия ничего не пересекает', true); return; }
   const t = projT(p, w.a, w.b);
   let lo = 0, hi = 1; for (const x of ts) { if (x < t) lo = x; else { hi = x; break; } }
   const at = (x) => add(w.a, mul(sub(w.b, w.a), x));
@@ -485,15 +513,40 @@ function doTrim(p, sx, sy) {
     }, 'Обрезано');
     return;
   }
-  if (r.t === 'sk') {
-    const it = byId(r.id), P = poly(it), W = wcount(P);
-    if (P.closed) { A.toast('Комната замкнута — тут: «Удалить стену» или ручки', true); return; }
-    if (r.k === 0 && lo === 0) { change(() => { moveV(P, 0, at(hi)); commit(it, P); }, 'Обрезано'); return; }
-    if (r.k === W - 1 && hi === 1) { change(() => { moveV(P, W, at(lo)); commit(it, P); }, 'Обрезано'); return; }
-    A.toast('Обрезать можно конец линии. Середину — «Разбить» и «Удалить стену»', true);
+  change(() => { const e = editable(r); if (!e) return false; cutWall(e.it, e.k, p); E.last = e.it.id; E.sel = []; return true; }, 'Обрезано');
+}
+/** вырезать кусок стены k между ближайшими пересечениями вокруг точки p (замкнутая комната размыкается, линия делится на две) */
+function cutWall(it, k, p) {
+  const P = poly(it), W = wcount(P), [a, b] = wp(P, k);
+  const ts = allSegs({ t: 'sk', id: it.id, k }).map(([c, d]) => segInter(a, b, c, d))
+    .filter((q) => q && q.u >= -1e-6 && q.u <= 1 + 1e-6 && q.t > 1e-4 && q.t < 1 - 1e-4).map((q) => q.t).sort((x, y) => x - y);
+  const t = Math.max(0, Math.min(1, projT(p, a, b)));
+  let lo = 0, hi = 1; for (const x of ts) { if (x < t) lo = x; else { hi = x; break; } }
+  const at = (x) => add(a, mul(sub(b, a), x));
+  const Lk = P.L[k];
+  if (P.closed) {
+    const n = P.V.length, V = [], L = [];
+    if (hi < 1) { V.push(at(hi)); L.push({ dirty: true, src: Lk.src }); }
+    for (let j = 1; j <= n; j++) V.push(P.V[(k + j) % n]);
+    for (let j = 1; j <= n - 1; j++) L.push(P.L[(k + j) % n]);
+    if (lo > 0) { V.push(at(lo)); L.push({ dirty: true }); }
+    commit(it, { V, L, closed: false });
     return;
   }
-  A.toast('Стену чертежа меняйте ручками или «Удалить стену»', true);
+  const AV = P.V.slice(0, k + 1), AL = P.L.slice(0, k);
+  if (lo > 0) { AV.push(at(lo)); AL.push({ dirty: true, src: Lk.src }); }
+  const BV = (hi < 1 ? [at(hi)] : []).concat(P.V.slice(k + 1)), BL = (hi < 1 ? [{ dirty: true }] : []).concat(P.L.slice(k + 1, W));
+  const okA = AV.length >= 2, okB = BV.length >= 2;
+  if (!okA && !okB) { A.S.items = A.S.items.filter((i) => i !== it); return; }
+  if (okA && okB) {
+    const nb = { id: A.uid(), kind: 'sketch', start: BV[0].slice(), block: it.block, floor: it.floor, t: Date.now(), closed: false, noDims: it.noDims };
+    if (it.dirs) { nb.dirs = []; nb.lens = []; nb.dlens = []; }
+    const srcB = new Set(BL.map((l) => l.src).filter((x) => x != null));
+    for (const o of A.S.items) if (o.kind === 'open' && o.key?.startsWith(`sk:${it.id}:`) && srcB.has(+o.key.split(':')[2])) o.key = `sk:${nb.id}:${o.key.split(':')[2]}`;
+    commit(nb, { V: BV, L: BL, closed: false });
+    A.S.items.push(nb);
+  }
+  commit(it, okA ? { V: AV, L: AL, closed: false } : { V: BV, L: BL, closed: false });
 }
 function doExtend(p, sx, sy) {
   const r = pickAt(sx, sy); if (!r) return;
@@ -614,7 +667,11 @@ function tap(p, opts = {}) {
     return;
   }
   const r = pickAt(p.x, p.y);
-  if (!r) { if (E.sel.length) { E.sel = []; sync(); A.draw(); } return; }
+  if (!r) {
+    // пустое место: в полноэкранном (или когда ничего не выбрано) — обратно к замеру стен
+    if (A.isFocus() || !E.sel.length) { exitToMeasure(); return; }
+    E.sel = []; sync(); A.draw(); return;
+  }
   if (opts.add) {
     const i = E.sel.findIndex((q) => sameRef(q, r));
     if (i >= 0) E.sel.splice(i, 1); else E.sel.push(r);
@@ -708,7 +765,8 @@ function up(p) {
   if (d.type === 'aim') { const c = E.cmd; if (c) cmdPoint(aimPt(p)); E.hover = null; A.draw(); return true; }
   if (!d.moved) { if (d.type === 'angle') return true; tap(p); return true; }
   if (d.type === 'angle') endCmd();
-  cleanSel(); A.save(); A.refreshSheet?.(); A.feedback(); A.draw(); sync();
+  if (d.it) E.last = d.it.id;
+  cleanSel(); A.save(); A.refreshSheet?.(); A.feedback('edit'); A.draw(); sync();
   return true;
 }
 function frameSelect(x0, y0, x1, y1, crossing) {
@@ -753,11 +811,21 @@ function drawOverlay(c, v, pal) {
   }
   if (E.dyn) { const q = A.w2s(E.dyn.at[0], E.dyn.at[1], v); pill(c, q.x, q.y - 34, E.dyn.text, '#0f172a'); }
   const cmd = E.cmd;
-  if (cmd && (cmd.base || cmd.a)) { const q = cmd.base || cmd.a, s = A.w2s(q[0], q[1], v); c.fillStyle = '#e8590c'; c.beginPath(); c.arc(s.x, s.y, 6, 0, 7); c.fill(); }
+  if (cmd?.name === 'line' && cmd.pts.length) {
+    c.strokeStyle = '#16a34a'; c.lineWidth = 3; c.beginPath();
+    cmd.pts.forEach((q, i) => { const s = A.w2s(q[0], q[1], v); if (i) c.lineTo(s.x, s.y); else c.moveTo(s.x, s.y); });
+    c.stroke();
+    for (let i = 1; i < cmd.pts.length; i++) {
+      const a = A.w2s(cmd.pts[i - 1][0], cmd.pts[i - 1][1], v), b = A.w2s(cmd.pts[i][0], cmd.pts[i][1], v);
+      const L = len(sub(cmd.pts[i], cmd.pts[i - 1])) * A.unitM();
+      pill(c, (a.x + b.x) / 2, (a.y + b.y) / 2 - 14, (cmd.meas[i - 1] != null ? '' : '≈') + A.fmt(L), cmd.meas[i - 1] != null ? '#16a34a' : '#64748b');
+    }
+  }
+  if (cmdFrom(cmd)) { const q = cmdFrom(cmd), s = A.w2s(q[0], q[1], v); c.fillStyle = '#e8590c'; c.beginPath(); c.arc(s.x, s.y, 6, 0, 7); c.fill(); }
   if (cmd && E.hover) {
     const s = A.w2s(E.hover[0], E.hover[1], v);
     c.strokeStyle = '#e8590c'; c.lineWidth = 1.5; c.setLineDash([6, 5]);
-    const from = cmd.base || cmd.a;
+    const from = cmdFrom(cmd);
     if (from) { const f = A.w2s(from[0], from[1], v); c.beginPath(); c.moveTo(f.x, f.y); c.lineTo(s.x, s.y); c.stroke(); pill(c, s.x, s.y - 30, `${A.fmt(len(sub(E.hover, from)) * A.unitM())} м`, '#e8590c'); }
     c.setLineDash([]);
     c.beginPath(); c.moveTo(s.x - 14, s.y); c.lineTo(s.x + 14, s.y); c.moveTo(s.x, s.y - 14); c.lineTo(s.x, s.y + 14); c.stroke();
@@ -838,6 +906,13 @@ function sync() {
       opts.append(btn('⌨ ⟲', () => { c.sign = 1; A.keypad('°', (n) => takeNumber(n)); }));
       opts.append(btn('⌨ ⟳', () => { c.sign = -1; A.keypad('°', (n) => takeNumber(n)); }));
     }
+    if (c.name === 'line' && c.step === 1) {
+      for (const [l, d] of [['←', [-1, 0]], ['↑', [0, -1]], ['→', [1, 0]], ['↓', [0, 1]]]) opts.append(btn(l, () => { c.dirv = screenDir(d); A.toast('Длина: лазер или ⌨', true); sync(); }, c.dirv && dot(c.dirv, screenDir(d)) > 0.99 ? 'on' : ''));
+      opts.append(btn('⌨', () => A.keypad('м', (n) => takeNumber(n))));
+      opts.append(btn('↶ Точка', () => { c.pts.pop(); c.meas.pop(); if (!c.pts.length) c.step = 0; sync(); A.draw(); }));
+      if (c.pts.length >= 3) opts.append(btn('◯ Замкнуть', () => finishLine(true)));
+      opts.append(btn('✓ Готово', () => finishLine(false), 'end'));
+    }
     if (c.name === 'mirror') opts.append(btn(E.mirrorKeep ? '✓ Оставить исходный' : '✕ Исходный удалить', () => { E.mirrorKeep = !E.mirrorKeep; sync(); }, 'on'));
     if (c.name === 'offset' && c.step === 0) { for (const d of [0.1, 0.2, 0.3]) opts.append(btn(A.fmt(d), () => takeNumber(d))); opts.append(btn('⌨', () => A.keypad('м', (n) => takeNumber(n)))); }
     if (c.name === 'insert' && c.step === 0) {
@@ -849,7 +924,7 @@ function sync() {
       if (c.step >= 1) opts.append(btn('⌨', () => A.keypad('м', (n) => takeNumber(n))));
     }
     if (c.name === 'len') opts.append(btn('⌨', () => A.keypad('м', (n) => takeNumber(n))));
-    opts.append(btn(c.name === 'copy' || c.name === 'trim' || c.name === 'extend' || c.name === 'fillet' || c.name === 'offset' ? '✓ Готово' : '✕ Отмена', () => endCmd(), 'end'));
+    if (!(c.name === 'line' && c.step === 1)) opts.append(btn(c.name === 'copy' || c.name === 'trim' || c.name === 'extend' || c.name === 'fillet' || c.name === 'offset' ? '✓ Готово' : '✕ Отмена', () => endCmd(), 'end'));
   }
   // действия с выбранной стеной
   const ops = $('edOps'); ops.innerHTML = '';
@@ -946,7 +1021,7 @@ function bindUI() {
   ];
   for (const [name, ic, label] of list) {
     cmds.append(btn(`<b>${ic}</b>${label}`, () => {
-      if (name === 'line') { exit('sketch'); return; }
+      if (name === 'line') { if (E.cmd?.name === 'line') finishLine(false); else startCmd('line'); return; }
       if (name === 'dim') { exit('line'); return; }
       if (name === 'all') { $('btnFit').click(); return; }
       if (name === 'undo') { A.doUndo(); return; }
@@ -968,8 +1043,15 @@ function enter() {
   sync(); A.draw();
   A.hint('Правка: нажмите на стену — ручки ■ (угол) ▲ (сдвиг). Внизу команды, как в AutoCAD');
 }
+/** выйти из правки сразу в замер: изменённая комната с «?» — меряем её стены по очереди */
+function exitToMeasure() {
+  const it = E.last ? byId(E.last) : null;
+  exit('walls');
+  if (it && it.dirs && it.lens.some((l) => l == null)) { A.measureSketch(it, it.lens.findIndex((l) => l == null)); return; }
+  A.hint('Замер стен: нажмите на комнату');
+}
 function exit(to) {
-  E.cmd = null; E.sel = []; E.drag = null;
+  E.cmd = null; E.sel = []; E.drag = null; E.last = null;
   A.setTool(to || (prevTool === 'edit' ? 'walls' : prevTool) || 'walls');
   sync();
 }

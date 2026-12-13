@@ -1,12 +1,12 @@
-import { Disto } from './disto.js?v=3.0.0';
-import { DxfWriter } from './dxf.js?v=3.0.0';
-import { buildWalls, asBuilt } from './walls.js?v=3.0.0';
-import { canvasesToPdf } from './pdf.js?v=3.0.0';
-import { zipOne, zipMany } from './zip.js?v=3.0.0';
-import { initEditor } from './editor.js?v=3.0.0';
+import { Disto } from './disto.js?v=3.1.0';
+import { DxfWriter } from './dxf.js?v=3.1.0';
+import { buildWalls, asBuilt } from './walls.js?v=3.1.0';
+import { canvasesToPdf } from './pdf.js?v=3.1.0';
+import { zipOne, zipMany } from './zip.js?v=3.1.0';
+import { initEditor } from './editor.js?v=3.1.0';
 let ED = null; // редактор линий «как в AutoCAD»
 
-const VERSION = '3.0.0';
+const VERSION = '3.1.0';
 const EMPTY_PLAN = () => ({ name: 'Проект', unit: 'cm', blocks: [] });
 // если страница и скрипт из разных версий (кэш браузера) — недостающий элемент не роняет приложение
 const $missing = new Map();
@@ -220,13 +220,14 @@ function onMeasure(meters, src) {
   S.viewFollow = true; // после замера вид подстраивается под текущую линию
   if (!blk()) { toast('Сначала создайте лист: «+» вверху'); return; }
   // лазер «спереди»: вычитаем длину прибора
-  if (S.settings.laserRef === 'front') meters = Math.max(0, Math.round((meters - (S.settings.laserOffset ?? 0.13)) * 10000) / 10000);
+  if (S.settings.laserRef === 'front') { meters = Math.max(0, Math.round((meters - (S.settings.laserOffset ?? 0.13)) * 10000) / 10000); frontAlarm(); }
   S.lastMeasure = { v: meters, src };
   const lb = $('lastBox');
   lb.hidden = false;
   $('lastVal').textContent = fmt(meters);
   $('lastSrc').textContent = src === 'manual' ? 'вручную' : 'лазер';
   lb.classList.remove('flash'); void lb.offsetWidth; lb.classList.add('flash');
+  lb.classList.toggle('front', S.settings.laserRef === 'front');
 
   let target = null;
   const sel = S.items.find((i) => i.id === S.selId);
@@ -282,8 +283,25 @@ function vibrate(pattern = 60) {
   } catch (e) { /* */ }
 }
 /** Обычный замер — один короткий сигнал; kind 'done' (комната обмерена) — «готово»: три толчка и три восходящих звука */
+/** замер «спереди» — противный звук, чтобы сразу было слышно */
+function frontAlarm() {
+  if (S.settings.vibro !== false) vibrate([260, 90, 260]);
+  if (S.settings.sound === false) return;
+  try {
+    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    [0, 0.2].forEach((dt) => {
+      const o = actx.createOscillator(), o2 = actx.createOscillator(), g = actx.createGain(), t0 = actx.currentTime + dt;
+      o.type = 'sawtooth'; o.frequency.setValueAtTime(190, t0); o.frequency.linearRampToValueAtTime(140, t0 + 0.16);
+      o2.type = 'square'; o2.frequency.setValueAtTime(203, t0); // биение — «дребезжит»
+      g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(0.16, t0 + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.17);
+      o.connect(g); o2.connect(g); g.connect(actx.destination); o.start(t0); o2.start(t0); o.stop(t0 + 0.18); o2.stop(t0 + 0.18);
+    });
+  } catch (e) { /* */ }
+}
 function feedback(kind) {
   const done = kind === 'done';
+  // «спереди»: вместо обычного писка уже прозвучал противный звук
+  if (S.settings.laserRef === 'front' && kind !== 'edit' && !done) return;
   if (S.settings.vibro !== false) vibrate(done ? [90, 70, 90, 70, 220] : 60);
   if (S.settings.sound === false) return;
   if (done) {
@@ -369,6 +387,7 @@ function resize() {
 const RED = '#e03131';   // загруженный чертёж
 const shapeOpt = () => ({ shape: !!S.settings.shapeLock });
 const GREEN = '#16a34a'; // мои замеры и линии
+const MATCH = '#7c3aed'; // замер совпал с проектом (±1 см)
 function cssVar(n) { return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
 function palette() {
   return {
@@ -539,6 +558,10 @@ function drawItems(c, v, pal, items, opts = {}) {
       c.lineWidth = sel ? 3.2 : 2.4;
       c.setLineDash([]);
       c.beginPath(); path(c, it.pts, v); if (exact) c.closePath(); c.stroke();
+      if (!sel && it.designs) for (const sg of sketchSegs(it)) if (sg.match) { // совпало с проектом — другим цветом
+        const a = w2s(sg.ax, sg.ay, v), b = w2s(sg.bx, sg.by, v);
+        c.strokeStyle = MATCH; c.lineWidth = 3.2; c.beginPath(); c.moveTo(a.x, a.y); c.lineTo(b.x, b.y); c.stroke();
+      }
       if (it.closed && !exact) {
         // невязка: углы не сошлись — пунктир от конца к началу
         const n = it.pts.length, a = w2s(it.pts[n - 2], it.pts[n - 1], v), b = w2s(it.pts[0], it.pts[1], v);
@@ -633,7 +656,7 @@ function sketchLabels(c, it, v, pal, col) {
     const m0 = w2s((sg.ax + sg.bx) / 2, (sg.ay + sg.by) / 2, v), m1 = w2s((sg.ax + sg.bx) / 2 + sg.nx, (sg.ay + sg.by) / 2 + sg.ny, v);
     let nx = m1.x - m0.x, ny = m1.y - m0.y; const nl = Math.hypot(nx, ny) || 1; nx /= nl; ny /= nl;
     const txt = sg.measured ? fmt(sg.len) : '≈' + fmt(sg.len);
-    pill(c, m0.x + nx * 14, m0.y + ny * 14, txt, sg.measured ? col : pal.card, sg.measured ? '#fff' : pal.ink2, { rot, size: 11, shadow: false, border: sg.measured ? null : pal.line });
+    pill(c, m0.x + nx * 14, m0.y + ny * 14, txt, sg.measured ? (sg.match && col === GREEN ? MATCH : col) : pal.card, sg.measured ? '#fff' : pal.ink2, { rot, size: 11, shadow: false, border: sg.measured ? null : pal.line });
   }
 }
 function measurePill(c, text) {
@@ -1251,7 +1274,11 @@ function tap(p) {
       // нажали на середину стены — сразу её перемер
       const hs = pickSketchSeg(p.x, p.y, false);
       if (hs) { remeasure(hs.it, hs.k); return; }
-      if (S.skm) { S.skm = null; hint(''); toast('Вышли без изменений', true); if (isBlank()) startBlankDraft(); draw(); return; }
+      if (S.skm) {
+        S.skm = null; hint(''); toast('Вышли без изменений', true);
+        if (isBlank()) startBlankDraft(); else if (hasDrawing()) { S.tool = 'walls'; syncToolUI(); }
+        draw(); return;
+      }
       S.draft = { kind: 'sketch', pts: [w.x, w.y] };
       hint('Начало линии. Направление + лазер, или нажимайте точки');
       draw(); return;
@@ -1310,6 +1337,7 @@ function sketchSegs(it) {
       key: `sk:${it.id}:${k}`, k, ax, ay, bx, by, len: Lw * u,
       nx: (-(by - ay) / Lw) * side, ny: ((bx - ax) / Lw) * side,
       measured: it.dirs ? it.lens[k] != null : true,
+      match: !!(it.dirs && it.lens[k] != null && it.designs?.[k] != null && Math.abs(it.lens[k] - it.designs[k]) <= 0.01),
     });
   }
   return out;
@@ -1321,7 +1349,7 @@ function skAddSeg(dirDeg, lenM, measured) {
   if (!it) {
     pushUndo();
     it = { id: uid(), kind: 'sketch', start: [d.pts[0], d.pts[1]], dirs: [], lens: [], dlens: [], pts: [d.pts[0], d.pts[1]], block: S.block, floor: S.floor, t: Date.now() };
-    if (d.guide) { it.replaces = d.guide.pi; it.roomNo = d.guide.no; } // перечерчиваем комнату чертежа — старый контур скрывается
+    if (d.guide) { it.replaces = d.guide.pi; it.roomNo = d.guide.no; it.designs = d.guide.lens ? d.guide.lens.slice() : undefined; } // перечерчиваем комнату чертежа — старый контур скрывается
     if (d.auto) it.autoStart = true; // начало поставлено автоматически (лазером без нажатия)
     if (d.corner) it.cornerOf = d.corner; // начата из угла соседней комнаты
     S.items.push(it); d.itemId = it.id;
@@ -1406,7 +1434,13 @@ function closeSketch(it, viaTap) {
 function afterRoomDone(it) {
   S.skm = null;
   // перечерченная комната чертежа — обратно к чертежу: стоим на месте, следующую комнату выбираете сами
-  if (it?.replaces != null && hasDrawing()) { S.draft = null; S.tool = 'walls'; S.session = false; S.selSeg = null; syncToolUI(); hint('Комната готова · нажмите на следующую комнату'); return; }
+  if (it?.replaces != null && hasDrawing()) {
+    S.draft = null; S.tool = 'walls'; S.selSeg = null; syncToolUI();
+    const nx = nextRoomByNo(it.roomNo ?? -1);
+    if (nx) { S.session = true; selectSeg(nx.key, true, true); hint(`Комната готова → дальше комната ${nx.room} (или нажмите любую)`); }
+    else { S.session = false; hint('Комната готова'); }
+    return;
+  }
   if (isBlank() && S.tool === 'sketch') { startBlankDraft(); S.sketchRel = 's'; } // вид не прыгает — план остаётся на месте
 }
 /** Ближайший угол начерченных комнат этажа (экран, px) */
@@ -1740,23 +1774,45 @@ function recordSeg(key, meters, src) {
     const nx = roomW.segs[(i + 1) % roomW.segs.length];
     save();
     if (!nx || nx.key === S.reCycle.start) {
-      S.reCycle = null; feedback('done'); roomFinished(`Комната ${sg.room} перемерена ✓`);
+      S.reCycle = null; feedback('done'); roomFinished(`Комната ${sg.room} перемерена ✓`, sg.room);
     } else { feedback(); selectSeg(nx.key, true); }
     return;
   }
   feedback(roomDone ? 'done' : undefined);
+  if (devClass(it) === 'ok') toast(`${fmt(meters)} м = проект ✓`);
   save();
-  if (roomDone) { roomFinished(`Комната ${sg.room} обмерена ✓ Стен: ${roomW.segs.length}`); return; }
+  if (roomDone) { roomFinished(`Комната ${sg.room} обмерена ✓ Стен: ${roomW.segs.length}`, sg.room); return; }
   if (S.settings.autoNext) { gotoSeg(1, true); maybeAskTurn(); }
   else { refreshSheet(); draw(); }
 }
 /** Комната обмерена — замер завершён, вид остаётся на месте; дальше пользователь сам выбирает комнату */
-function roomFinished(msg) {
-  S.session = false; S.reCycle = null; S.turnArm = false;
-  selectSeg(null, true);
-  toast(msg + ' · Нажмите на следующую комнату', true);
+/** Комната обмерена: экран стоит на месте, дальше — следующая по номеру комната (можно нажать любую другую) */
+function roomFinished(msg, roomNo) {
+  S.reCycle = null; S.turnArm = false;
+  const nx = nextRoomByNo(roomNo);
+  if (nx) {
+    S.session = true;
+    selectSeg(nx.key, true, true);
+    toast(`${msg} → дальше комната ${nx.room}, стена ${nx.wall} (или нажмите любую)`, true);
+  } else {
+    S.session = false; selectSeg(null, true, true);
+    toast(msg + ' · Все комнаты этажа обмерены ✓', true);
+  }
 }
-function selectSeg(key, noZoom) {
+/** первая незамеренная стена в следующей по номеру комнате */
+function nextRoomByNo(no) {
+  const W = wallsOf(), m = floorSegMap();
+  const rooms = W.rooms.slice().sort((a, b) => a.no - b.no);
+  const i = rooms.findIndex((r) => r.no === no);
+  for (let k = 1; k <= rooms.length; k++) {
+    const r = rooms[(i + k) % rooms.length];
+    if (r.no === no) continue;
+    const q = r.segs.find((s) => !isDone(m.get(s.key)));
+    if (q) return q;
+  }
+  return null;
+}
+function selectSeg(key, noZoom, noPan) {
   const W = wallsOf();
   const prev = W.byKey.get(S.selSeg);
   S.selId = null; S.armedId = null;
@@ -1767,7 +1823,7 @@ function selectSeg(key, noZoom) {
   if (sg) {
     const room = W.rooms.find((r) => r.no === sg.room);
     if (!noZoom && room && (!prev || prev.room !== sg.room)) fitRoom(room);
-    ensureVisible(sg);
+    if (!noPan) ensureVisible(sg);
   }
   draw();
 }
@@ -1805,12 +1861,10 @@ function gotoSeg(dir, onlyOpen, silent) {
     const cur = W.rooms.find((r) => r.no === prevRoom);
     const restHere = cur.segs.slice(cur.segs.findIndex((q) => q.key === S.selSeg) + 1).concat(cur.segs).find((q) => !isDone(m.get(q.key)));
     if (restHere) { selectSeg(restHere.key); return; }
-    const near = W.rooms
-      .filter((r) => r !== cur && r.segs.some((q) => !isDone(m.get(q.key))))
-      .sort((a, b) => Math.hypot(a.cx - cur.cx, a.cy - cur.cy) - Math.hypot(b.cx - cur.cx, b.cy - cur.cy))[0];
-    if (near) {
-      if (!silent) hint(`Комната ${prevRoom} обмерена ✓ Переход в соседнюю комнату ${near.no}`);
-      selectSeg(near.segs.find((q) => !isDone(m.get(q.key))).key);
+    const nq = nextRoomByNo(prevRoom);
+    if (nq) {
+      if (!silent) hint(`Комната ${prevRoom} обмерена ✓ Дальше комната ${nq.room}`);
+      selectSeg(nq.key, true, true);
       return;
     }
   }
@@ -1933,7 +1987,7 @@ function drawWalls(c, b, v, pal, opts = {}) {
       if (!sp.has) continue;
       const it = m.get(sp.seg.key);
       if (it.merged) continue;
-      const col = it.copied ? '#9aa3b2' : GREEN;
+      const col = it.copied ? '#9aa3b2' : devClass(it) === 'ok' ? MATCH : GREEN;
       const a = w2s(sp.sx, sp.sy, v), e = w2s(sp.ex, sp.ey, v);
       c.strokeStyle = col; c.lineWidth = 3.5;
       c.beginPath(); c.moveTo(a.x, a.y); c.lineTo(e.x, e.y); c.stroke();
@@ -2509,11 +2563,11 @@ function startEditDraw(key) {
   const room = W.rooms.find((r) => r.no === sg.room); if (!room) return;
   const sp = roomAsBuilt(room).segPts, n = sp.length;
   const k = Math.max(0, sp.findIndex((q) => q.seg.key === key));
-  const dirs = [];
-  for (let j = 0; j < n; j++) { const q = sp[(k + j) % n]; dirs.push((Math.atan2(q.ey - q.sy, q.ex - q.sx) * 180) / Math.PI); }
+  const dirs = [], lens = [];
+  for (let j = 0; j < n; j++) { const q = sp[(k + j) % n]; dirs.push((Math.atan2(q.ey - q.sy, q.ex - q.sx) * 180) / Math.PI); lens.push(q.seg.len); }
   S.session = false; S.selSeg = null; S.turnArm = false; S.skm = null; S.reCycle = null;
   S.tool = 'sketch'; syncToolUI();
-  S.draft = { kind: 'sketch', pts: [sp[k].sx, sp[k].sy], guide: { dirs, pi: room.pi, no: room.no }, rel: null };
+  S.draft = { kind: 'sketch', pts: [sp[k].sx, sp[k].sy], guide: { dirs, lens, pi: room.pi, no: room.no }, rel: null };
   S.viewFollow = false;
   save(); draw();
   hint(`Комната ${room.no} заново: меряйте лазером. Стена идёт по чертежу; другой поворот — стрелкой перед замером`);
@@ -2957,16 +3011,34 @@ function floorHasData(f, block = S.block) {
 function floorsWithDrawing(block = S.block) {
   return [...new Set(S.items.filter((i) => i.block === block && COPY_KINDS.includes(i.kind)).map((i) => i.floor))].sort((a, b) => b - a);
 }
-/** Копия этажа: mode 'lines' — только форма, 'dims' — с размерами */
+/** Копия этажа: 'asbuilt' — замеренные линии (форма по замерам, не проект), 'lines' — только форма, 'dims' — с размерами */
 function copyFloor(src, dst, mode, withOpen) {
   pushUndo();
-  const idMap = new Map(), now = Date.now(), add = [];
+  const idMap = new Map(), now = Date.now(), add = [], keyMap = new Map();
+  // замеренные комнаты чертежа → свои комнаты по замерам; проектные (незамеренные) остаются проектом
+  const b = blk();
+  if (mode === 'asbuilt' && b && !b.blank) {
+    const W = filterWalls(b, src), m = segMapFor(b.name, src), u = unitM();
+    for (const room of W.rooms) {
+      if (!room.segs.some((q) => m.get(q.key)?.value != null)) continue;
+      const sp = asBuilt(room, (q) => m.get(q.key), u, shapeOpt()).segPts;
+      const c = { id: uid(), kind: 'sketch', start: [sp[0].sx, sp[0].sy], dirs: [], lens: [], dlens: [], designs: [], block: S.block, floor: dst, t: now, t0: now, replaces: room.pi, roomNo: room.no, closed: !!room.closed, fromFloor: src };
+      sp.forEach((q, i) => {
+        c.dirs.push((Math.atan2(q.ey - q.sy, q.ex - q.sx) * 180) / Math.PI);
+        c.dlens.push(m.get(q.seg.key)?.value ?? Math.hypot(q.ex - q.sx, q.ey - q.sy) * u);
+        c.lens.push(null); c.designs.push(q.seg.len);
+        keyMap.set(q.seg.key, `sk:${c.id}:${i}`);
+      });
+      rebuildSketch(c); add.push(c);
+    }
+  }
+  for (const it of S.items.filter((i) => i.block === S.block && i.floor === src && i.kind === 'hide')) add.push({ ...it, id: uid(), floor: dst });
   for (const it of S.items.filter((i) => i.block === S.block && i.floor === src && i.kind === 'sketch')) {
     const c = JSON.parse(JSON.stringify(it));
     c.id = uid(); c.floor = dst; c.t0 = now; c.t = now; idMap.set(it.id, c.id);
-    if (mode === 'lines' && c.dirs) {
+    if ((mode === 'lines' || mode === 'asbuilt') && c.dirs) {
       c.dlens = c.dirs.map((_, k) => it.lens[k] ?? it.dlens[k] ?? 0);
-      c.lens = c.dirs.map(() => null); c.noDims = true;
+      c.lens = c.dirs.map(() => null); c.noDims = mode === 'lines';
       delete c.value; delete c.mt; delete c.src;
     }
     if (c.dirs) rebuildSketch(c);
@@ -2976,6 +3048,7 @@ function copyFloor(src, dst, mode, withOpen) {
     const c = JSON.parse(JSON.stringify(it));
     const m = /^sk:([^:]+):(\d+)$/.exec(c.key || '');
     if (m) { if (!idMap.has(m[1])) continue; c.key = `sk:${idMap.get(m[1])}:${m[2]}`; }
+    else if (keyMap.has(c.key)) c.key = keyMap.get(c.key);
     c.id = uid(); c.floor = dst; c.t0 = now; add.push(c);
   }
   if (mode === 'dims') for (const it of S.items.filter((i) => i.block === S.block && i.floor === src && (i.kind === 'seg' || i.kind === 'text'))) {
@@ -2986,7 +3059,7 @@ function copyFloor(src, dst, mode, withOpen) {
   const first = mode === 'lines' && dst === S.floor ? add.find((c) => c.kind === 'sketch' && c.dirs?.length) : null;
   if (first) { S.tool = 'sketch'; syncToolUI(); startSkm(first, 0); }
   save(); draw();
-  toast(`Этаж ${src} скопирован на этаж ${dst}` + (mode === 'lines' ? (first ? ' — меряйте стены лазером по очереди' : ' — только линии') : ' — с размерами'), true);
+  toast(`Этаж ${src} скопирован на этаж ${dst}` + (mode === 'asbuilt' ? ' — замеренные линии (≈ прежние размеры), меряйте заново' : mode === 'lines' ? (first ? ' — меряйте стены лазером по очереди' : ' — только линии') : ' — с размерами'), true);
 }
 /** Окно «Копировать чертёж?» → { mode, open, src } или null */
 function askCopy(src, dst, pickSrc) {
@@ -2998,6 +3071,9 @@ function askCopy(src, dst, pickSrc) {
       const fl = floorsWithDrawing().filter((f) => f !== dst);
       $('cpFrom').innerHTML = fl.map((f) => `<option value="${f}"${f === src ? ' selected' : ''}>Этаж ${f}</option>`).join('');
     }
+    const ab = m.querySelector('input[value=asbuilt]');
+    ab.closest('label').hidden = !hasDrawing();
+    m.querySelector(`input[value=${hasDrawing() ? 'asbuilt' : 'lines'}]`).checked = true;
     const sub = () => { const s0 = pickSrc ? +$('cpFrom').value : src; $('cpSub').textContent = `С этажа ${s0} на этаж ${dst}. Выберите, что перенести:`; };
     sub(); $('cpFrom').onchange = sub;
     m.hidden = false; m._openT = Date.now();
@@ -3160,7 +3236,7 @@ function stepRotation() {
     if (d != null) { target = ((d - 90) * Math.PI) / 180; head = currentHead(); }
   } else target = baseRot(); // без «змейки» — поворот кнопкой «90°»
   let ln = focusMode ? currentLine() : null;
-  if (ln && !S.settings.rotate && (S.skm || (S.tool === 'walls' && S.session))) {
+  if (ln && !S.settings.rotate && (S.skm || S.tool === 'walls')) {
     // замер: экран остаётся на месте; только если линия ушла за край — мягко подвинуть
     const a = w2s(ln.a.x, ln.a.y, v), b = w2s(ln.b.x, ln.b.y, v);
     const inside = (p) => p.x > 20 && p.x < W - 20 && p.y > 60 && p.y < H - 20;
@@ -3293,7 +3369,7 @@ function setTool(t) {
   $('openBar').hidden = t !== 'open';
   S.sheetFull = false;
   if (t !== 'walls') S.session = false;
-  if (t === 'walls' && !S.selSeg) gotoSeg(1, true, true);
+  // стену сами не выбираем — экран не прыгает на первую стену; нажмите на комнату
   ED?.sync();
   hint({
     walls: 'Нажмите на стену — начнём замер',
@@ -4060,7 +4136,7 @@ async function loadPlanFile(file) {
     }
     else {
       busy(true, 'Загрузка модуля DWG (один раз, ~8 МБ)…');
-      const { parseCadFile } = await import('./cad.js?v=3.0.0');
+      const { parseCadFile } = await import('./cad.js?v=3.1.0');
       busy(true, 'Разбор чертежа и поиск блоков…');
       plan = await parseCadFile(await file.arrayBuffer(), file.name, BASE);
     }
@@ -4683,6 +4759,8 @@ async function init() {
     unitM, fmt, uid, rebuildSketch, wallsOf, roomAsBuilt, floorSegMap, pickSeg, pickRoomWall, curItems, hasDrawing,
     distSeg, pushUndo, save, draw, requestDraw, toast: (t, f) => toast(t, f), hint, feedback, refreshSheet, autoDesign,
     setTool, startEditDraw, doUndo, doRedo, keypad: kpAsk,
+    isFocus: () => focusMode,
+    measureSketch: (it, k) => { S.tool = 'sketch'; syncToolUI(); remeasure(it, k); draw(); },
   });
   $('nsCreate').onclick = () => {
     const f = parseInt($('nsFloor').value, 10);

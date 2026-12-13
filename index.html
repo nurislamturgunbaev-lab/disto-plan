@@ -10,7 +10,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
-<link rel="stylesheet" href="css/app.css?v=3.0.0">
+<link rel="stylesheet" href="css/app.css?v=3.1.0">
 </head>
 <body>
 <div id="app">
@@ -379,6 +379,9 @@
     <p class="muted" id="cpSub"></p>
     <label class="field" id="cpFromWrap" hidden><span>С какого этажа</span><select id="cpFrom"></select></label>
     <div class="cpOpts">
+      <label class="cpOpt"><input type="radio" name="cpMode" value="asbuilt"><span class="cpTick"></span>
+        <span class="cpTxt"><b>Замеренные линии</b><small>Комнаты по замерам этого этажа, а не по проекту. Прежние размеры видны как ≈ — меряете заново</small></span>
+        <svg viewBox="0 0 48 32"><path d="M6 26V7l3-1h33v20z" fill="none" stroke="#16a34a" stroke-width="2.4"/><path d="M6 26V6h36v20z" fill="none" stroke="currentColor" stroke-width="1" stroke-dasharray="3 3" opacity=".5"/></svg></label>
       <label class="cpOpt"><input type="radio" name="cpMode" value="lines" checked><span class="cpTick"></span>
         <span class="cpTxt"><b>Только линии</b><small>Форма комнат без размеров — замерите заново</small></span>
         <svg viewBox="0 0 48 32"><path d="M6 26V6h36v20z" fill="none" stroke="currentColor" stroke-width="2.4"/></svg></label>
@@ -471,6 +474,6 @@
 <div class="readyBar" id="readyBar" hidden><span>Файл готов: <b id="readyName"></b></span><button class="btn primary" id="readyGo">Отправить</button><button class="ic ghost" onclick="this.parentNode.hidden=true">✕</button></div>
 <div class="busy" id="busy" hidden><div class="spin"></div><span id="busyText">Загрузка…</span></div>
 
-<script type="module" src="js/app.js?v=3.0.0"></script>
+<script type="module" src="js/app.js?v=3.1.0"></script>
 </body>
 </html>
