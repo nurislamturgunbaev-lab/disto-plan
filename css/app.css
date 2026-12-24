@@ -612,3 +612,5 @@ body.focus .edBar:not([hidden]) { display: flex !important; }
 /* замер «спереди» — окно замера красное */
 #lastBox.front { background: #fee2e2 !important; box-shadow: inset 0 0 0 2px #dc2626; }
 #lastBox.front::after { content: 'СПЕРЕДИ'; position: absolute; left: 10px; bottom: 4px; font-size: 10px; font-weight: 800; color: #dc2626; }
+
+.edCmds button.on { background: #fff1e6; color: #c2410c; box-shadow: inset 0 0 0 2px #fdba74; }

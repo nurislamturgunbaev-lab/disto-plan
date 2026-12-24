@@ -214,6 +214,192 @@ function withRot(P, k, fn) {
   return res;
 }
 
+/* ---------- «только эта стена»: отсоединить ---------- */
+/** разбить комнату/линию на открытые части; parts: [{V, L}]; want — индекс части, где наша стена; возвращает её item */
+function splitParts(it, parts, want) {
+  parts = parts.map((q, i) => ({ ...q, i })).filter((q) => q.V.length >= 2);
+  if (!parts.length) { A.S.items = A.S.items.filter((x) => x !== it); return null; }
+  const keepIdx = parts.findIndex((q) => q.i === want) >= 0 ? want : parts[0].i;
+  let res = null;
+  for (const q of parts) {
+    if (q.i === keepIdx) continue;
+    const nb = { id: A.uid(), kind: 'sketch', start: q.V[0].slice(), block: it.block, floor: it.floor, t: Date.now(), closed: false, noDims: it.noDims };
+    if (it.dirs) { nb.dirs = []; nb.lens = []; nb.dlens = []; }
+    const srcs = new Set(q.L.map((l) => l.src).filter((x) => x != null));
+    for (const o of A.S.items) if (o.kind === 'open' && o.key?.startsWith(`sk:${it.id}:`) && srcs.has(+o.key.split(':')[2])) o.key = `sk:${nb.id}:${o.key.split(':')[2]}`;
+    commit(nb, { V: q.V, L: q.L, closed: false });
+    A.S.items.push(nb);
+    if (q.i === want) res = nb;
+  }
+  const kq = parts.find((q) => q.i === keepIdx);
+  commit(it, { V: kq.V, L: kq.L, closed: false });
+  if (keepIdx === want) res = it;
+  return res;
+}
+/** освободить конец стены k (mode 'a' / 'b') или всю стену ('m'): соседи больше не тянутся */
+function detach(it, k, mode) {
+  const P = poly(it), n = P.V.length, W = wcount(P);
+  if (mode === 'm') {
+    const w1 = { V: [P.V[vi(P, k)].slice(), P.V[vi(P, k + 1)].slice()], L: [{ ...P.L[k], dirty: false }] };
+    if (P.closed) {
+      const V = [], L = [];
+      for (let j = 1; j <= n; j++) V.push(P.V[(k + j) % n]);
+      for (let j = 1; j <= n - 1; j++) L.push(P.L[(k + j) % n]);
+      const it2 = splitParts(it, [{ V, L }, w1], 1);
+      return { it: it2, k: 0 };
+    }
+    const it2 = splitParts(it, [{ V: P.V.slice(0, k + 1), L: P.L.slice(0, k) }, w1, { V: P.V.slice(k + 1), L: P.L.slice(k + 1, W) }], 1);
+    return { it: it2, k: 0 };
+  }
+  const j = mode === 'a' ? k : k + 1;
+  if (P.closed) {
+    const jj = j % n;
+    const V = P.V.slice(jj).concat(P.V.slice(0, jj)); V.push(P.V[jj].slice());
+    const L = P.L.slice(jj).concat(P.L.slice(0, jj));
+    commit(it, { V, L, closed: false });
+    return { it, k: (((k - jj) % n) + n) % n };
+  }
+  if (j === 0 || j === n - 1) return { it, k };
+  const it2 = splitParts(it, [{ V: P.V.slice(0, j + 1), L: P.L.slice(0, j) }, { V: [P.V[j].slice()].concat(P.V.slice(j + 1)), L: P.L.slice(j, W) }], mode === 'b' ? 0 : 1);
+  return { it: it2, k: mode === 'b' ? k : k - j };
+}
+
+/* ---------- врезать линию в комнату: от стены до стены, лишнее убрать ---------- */
+/** ближайшая стена замкнутой комнаты (своей или чертежа) к точке экрана */
+function roomWallAt(sx, sy, tol = 34) {
+  let best = null, bd = tol;
+  const consider = (r, a, b) => {
+    const pa = A.w2s(a[0], a[1]), pb = A.w2s(b[0], b[1]);
+    const d = A.distSeg(sx, sy, pa.x, pa.y, pb.x, pb.y);
+    if (d < bd) { bd = d; best = { r, a, b, room: r.t === 'sk' ? 'sk:' + r.id : 'dw:' + A.wallsOf().byKey.get(r.key).room }; }
+  };
+  for (const it of items()) if (it.kind === 'sketch' && it.closed && it.pts?.length >= 6) { const P = poly(it); for (let k = 0; k < wcount(P); k++) { const [a, b] = wp(P, k); consider({ t: 'sk', id: it.id, k }, a, b); } }
+  if (A.hasDrawing()) for (const q of A.wallsOf().segs) { const W = A.wallsOf(); const rm = W.rooms.find((r) => r.no === q.room); if (rm?.closed) consider({ t: 'dw', key: q.key }, [q.ax, q.ay], [q.bx, q.by]); }
+  return best;
+}
+/** положение точки на контуре: стена и доля */
+function locate(P, pt) {
+  let best = null, bd = Infinity;
+  for (let k = 0; k < wcount(P); k++) {
+    const [a, b] = wp(P, k), t = Math.max(0, Math.min(1, projT(pt, a, b))), q = add(a, mul(sub(b, a), t)), d = len(sub(q, pt));
+    if (d < bd) { bd = d; best = { k, t, q }; }
+  }
+  return best;
+}
+function arcLen(P, A0, B0) { // вперёд по контуру от A до B
+  const n = P.V.length, L = (k) => len(dirv(P, k));
+  if (A0.k === B0.k && B0.t >= A0.t) return (B0.t - A0.t) * L(A0.k);
+  let s = (1 - A0.t) * L(A0.k);
+  for (let k = (A0.k + 1) % n; k !== B0.k; k = (k + 1) % n) s += L(k);
+  return s + B0.t * L(B0.k);
+}
+/** вставить путь path (мировые точки от стены до стены) в замкнутую комнату; убрать короткую часть контура (flip — другую) */
+function spliceRoom(it, path, flip, meas) {
+  const P = poly(it), n = P.V.length;
+  const A0 = locate(P, path[0]), B0 = locate(P, path[path.length - 1]);
+  const inner = path.slice(1, -1).map((q) => q.slice());
+  const a1 = arcLen(P, A0, B0), a2 = arcLen(P, B0, A0);
+  let removeFwd = a1 <= a2; if (flip) removeFwd = !removeFwd;
+  const V = [], L = [];
+  const NEW = (i) => ({ dirty: true, set: meas?.[i] ?? undefined });
+  if (removeFwd) { // оставить B → … → A
+    V.push(A0.q.slice(), ...inner, B0.q.slice()); for (let i = 0; i <= inner.length; i++) L.push(NEW(i));
+    L.push({ dirty: true, src: B0.k });
+    for (let k = (B0.k + 1) % n, guard = 0; guard < n; k = (k + 1) % n, guard++) {
+      V.push(P.V[k].slice());
+      if (k === A0.k) break;
+      L.push(P.L[k]);
+    }
+    L.push({ dirty: true, src: A0.k });
+    if (A0.k === B0.k && B0.t >= A0.t) { /* та же стена: обход полный — уже учтён */ }
+  } else { // оставить A → … → B, путь обратно
+    V.push(A0.q.slice()); L.push({ dirty: true, src: A0.k });
+    for (let k = (A0.k + 1) % n, guard = 0; guard < n; k = (k + 1) % n, guard++) {
+      V.push(P.V[k].slice());
+      if (k === B0.k) break;
+      L.push(P.L[k]);
+    }
+    L.push({ dirty: true, src: B0.k });
+    V.push(B0.q.slice(), ...inner.slice().reverse()); for (let i = 0; i <= inner.length; i++) L.push(NEW(inner.length - i));
+  }
+  // точки, совпавшие с углами, — убрать (стена нулевой длины)
+  const eps = 0.001 / A.unitM();
+  for (let i = 0; i < V.length && V.length > 3;) {
+    const j = (i + 1) % V.length;
+    if (len(sub(V[i], V[j])) < eps) { V.splice(j, 1); L.splice(i, 1); if (j === 0) { /* сдвиг начала */ } } else i++;
+  }
+  // соседние стены на одной прямой и обе без замера — в одну стену
+  for (let i = 0; V.length > 3 && i < V.length;) {
+    const h = (i - 1 + V.length) % V.length, j = (i + 1) % V.length;
+    const d1 = sub(V[i], V[h]), d2 = sub(V[j], V[i]);
+    const free = (l) => l.set == null && (l.dirty || l.lens == null);
+    if (Math.abs(crs(unit(d1), unit(d2))) < 0.01 && dot(d1, d2) > 0 && free(L[h]) && free(L[i])) { V.splice(i, 1); L.splice(i, 1); L[(i - 1 + L.length) % L.length] = { dirty: true, src: L[h]?.src }; }
+    else i++;
+  }
+  if (V.length !== L.length) return false;
+  commit(it, { V, L, closed: true });
+  return true;
+}
+/** готовый путь: если оба конца на стенах одной комнаты — врезать, иначе отдельная линия */
+function placePath(path, meas, ends, flip) {
+  const [sa, sb] = ends;
+  if (sa && sb && sa.room === sb.room && path.length >= 2) {
+    const ok = change(() => {
+      const e = editable(sa.r); if (!e) return false;
+      if (!spliceRoom(e.it, path, !!flip, meas)) return false;
+      E.last = e.it.id; E.sel = [];
+      E.post = { path, meas, ends, flip: !!flip };
+      return true;
+    }, 'Врезано в комнату, лишнее убрано · новые стены — замерьте');
+    if (ok) return;
+  }
+  change(() => {
+    const it = { id: A.uid(), kind: 'sketch', start: path[0].slice(), dirs: [], lens: [], dlens: [], block: A.S.block, floor: A.S.floor, t: Date.now(), closed: false };
+    commit(it, { V: path.map((q) => q.slice()), L: path.slice(1).map((_, i) => ({ dirty: true, set: meas?.[i] ?? undefined })), closed: false });
+    A.S.items.push(it); E.last = it.id; E.sel = [];
+    return true;
+  }, 'Линия готова');
+}
+/** рисунок пальцем → ровные стены (90° / 45°), концы — на стены */
+function freehand(spts) {
+  if (spts.length < 2) return;
+  let tot = 0; for (let i = 1; i < spts.length; i++) tot += Math.hypot(spts[i].x - spts[i - 1].x, spts[i].y - spts[i - 1].y);
+  if (tot < 24) return;
+  const rdp = (pts, eps) => {
+    if (pts.length < 3) return pts;
+    const a = pts[0], b = pts[pts.length - 1]; let idx = 0, dm = 0;
+    for (let i = 1; i < pts.length - 1; i++) { const d = A.distSeg(pts[i].x, pts[i].y, a.x, a.y, b.x, b.y); if (d > dm) { dm = d; idx = i; } }
+    if (dm < eps) return [a, b];
+    return rdp(pts.slice(0, idx + 1), eps).slice(0, -1).concat(rdp(pts.slice(idx), eps));
+  };
+  const sp = rdp(spts, 16);
+  const sa = roomWallAt(sp[0].x, sp[0].y), sb = roomWallAt(sp[sp.length - 1].x, sp[sp.length - 1].y);
+  const W = sp.map((q) => { const w = A.screenToWorld(q.x, q.y); return [w.x, w.y]; });
+  const ref = sa ? angDeg(sub(sa.b, sa.a)) : sb ? angDeg(sub(sb.b, sb.a)) : 0;
+  const snapAng = (ang) => { const rel = normA(ang - ref), r90 = Math.round(rel / 90) * 90; return ref + (Math.abs(rel - r90) <= 22 ? r90 : Math.round(rel / 45) * 45); };
+  // отрезки: направление выпрямлено, одинаковые подряд — в один
+  const segs = [];
+  for (let i = 1; i < W.length; i++) {
+    const d = snapAng(angDeg(sub(W[i], W[i - 1]))), mid = mul(add(W[i], W[i - 1]), 0.5), l = len(sub(W[i], W[i - 1]));
+    const last = segs[segs.length - 1];
+    if (last && Math.abs(normA(last.d - d)) < 1) { const tl = last.l + l; last.mid = add(mul(last.mid, last.l / tl), mul(mid, l / tl)); last.l = tl; continue; }
+    segs.push({ d, mid, l });
+  }
+  const dir = (d) => [Math.cos((d * Math.PI) / 180), Math.sin((d * Math.PI) / 180)];
+  const onWall = (w, p0, d) => { const X = inter(w.a, sub(w.b, w.a), p0, d); if (!X) return null; const t = Math.max(0, Math.min(1, projT(X, w.a, w.b))); return add(w.a, mul(sub(w.b, w.a), t)); };
+  const proj = (w, q) => { const t = Math.max(0, Math.min(1, projT(q, w.a, w.b))); return add(w.a, mul(sub(w.b, w.a), t)); };
+  // крайний отрезок идёт вдоль стены (продолжение стены) — кладём его точно на линию стены
+  const along = (w, sg) => Math.abs(Math.sin(((sg.d - angDeg(sub(w.b, w.a))) * Math.PI) / 180)) < 0.2;
+  if (sa && along(sa, segs[0])) { const t = projT(segs[0].mid, sa.a, sa.b); segs[0].mid = add(sa.a, mul(sub(sa.b, sa.a), t)); }
+  if (sb && along(sb, segs[segs.length - 1])) { const g = segs[segs.length - 1], t = projT(g.mid, sb.a, sb.b); g.mid = add(sb.a, mul(sub(sb.b, sb.a), t)); }
+  const path = [];
+  path.push((sa && (onWall(sa, segs[0].mid, dir(segs[0].d)) || proj(sa, W[0]))) || W[0]);
+  for (let i = 1; i < segs.length; i++) path.push(inter(segs[i - 1].mid, dir(segs[i - 1].d), segs[i].mid, dir(segs[i].d)) || W[i]);
+  const ls = segs[segs.length - 1];
+  path.push((sb && (onWall(sb, ls.mid, dir(ls.d)) || proj(sb, W[W.length - 1]))) || W[W.length - 1]);
+  placePath(path, null, [sa, sb]);
+}
+
 /* ---------- выбор ---------- */
 const items = () => A.curItems();
 const byId = (id) => A.S.items.find((i) => i.id === id);
@@ -338,6 +524,7 @@ function allSegs(skip) {
 
 /* ---------- команды ---------- */
 const CMDS = {
+  draw: { t: 'Дорисовать', p: 'Нарисуйте пальцем от стены до стены (как маркером) — стены выпрямятся, лишнее уберётся. Двигать план — двумя пальцами' },
   line: { t: 'Линия', p: ['Начальная точка — нажмите (на стене, в углу — где угодно)', 'Следующая точка — нажмите, или стрелка + длина (лазер / ⌨)'] },
   frame: { t: 'Рамка', p: 'Проведите рамку пальцем: вправо — то, что целиком внутри; влево — всё, что задето' },
   move: { t: 'Перенести', p: ['Базовая точка — нажмите (привязка к углам)', 'Куда — нажмите, или стрелка + длина (лазер / ⌨)'] },
@@ -356,6 +543,7 @@ const CMDS = {
 };
 const cmdFrom = (c) => c && (c.base || c.a || (c.pts?.length ? c.pts[c.pts.length - 1] : null));
 function startCmd(name, extra = {}) {
+  E.post = null;
   if (['move', 'copy', 'rotate', 'mirror'].includes(name) && !E.sel.length) { A.toast('Сначала выберите стены или комнату (нажмите / «Рамка»)', true); return; }
   if (['split', 'insert', 'bump', 'len', 'angle'].includes(name) && !(sel1() && sel1().t !== 'ln')) { A.toast('Сначала выберите одну стену', true); return; }
   E.cmd = { name, step: 0, pts: [], meas: [], ...extra };
@@ -388,7 +576,14 @@ function cmdPoint(p) {
   const c = E.cmd;
   if (c.name === 'line') {
     if (c.pts.length) c.meas.push(null);
-    c.pts.push(p); c.step = 1; sync(); A.draw(); return;
+    c.pts.push(p); c.step = 1;
+    // дошли до стены той же комнаты, откуда начали, — врезаем сразу
+    if (c.pts.length >= 2) {
+      const s0 = A.w2s(c.pts[0][0], c.pts[0][1]), s1 = A.w2s(p[0], p[1]);
+      const sa = roomWallAt(s0.x, s0.y, 8), sb = roomWallAt(s1.x, s1.y, 8);
+      if (sa && sb && sa.room === sb.room) { const pts = c.pts.map((q) => q.slice()), meas = c.meas.slice(); endCmd(); placePath(pts, meas, [sa, sb]); return; }
+    }
+    sync(); A.draw(); return;
   }
   if (c.name === 'move' || c.name === 'copy') {
     if (c.step === 0) { c.base = p; c.step = 1; sync(); return; }
@@ -415,6 +610,12 @@ function cmdPoint(p) {
 function finishLine(closed) {
   const c = E.cmd;
   if (!c || c.pts.length < 2) { endCmd(); return; }
+  if (!closed) {
+    const s0 = A.w2s(c.pts[0][0], c.pts[0][1]), l = c.pts[c.pts.length - 1], s1 = A.w2s(l[0], l[1]);
+    const ends = [roomWallAt(s0.x, s0.y, 8), roomWallAt(s1.x, s1.y, 8)];
+    const pts = c.pts.map((q) => q.slice()), meas = c.meas.slice();
+    endCmd(); placePath(pts, meas, ends); return;
+  }
   if (closed && c.pts.length < 3) { A.toast('Для замыкания нужно 3 точки', true); return; }
   change(() => {
     const it = { id: A.uid(), kind: 'sketch', start: c.pts[0].slice(), dirs: [], lens: [], dlens: [], block: A.S.block, floor: A.S.floor, t: Date.now(), closed: !!closed };
@@ -666,6 +867,7 @@ function tap(p, opts = {}) {
     }
     return;
   }
+  E.post = null;
   const r = pickAt(p.x, p.y);
   if (!r) {
     // пустое место: в полноэкранном (или когда ничего не выбрано) — обратно к замеру стен
@@ -682,6 +884,7 @@ function tap(p, opts = {}) {
 function down(p) {
   const c = E.cmd;
   if (c?.name === 'frame') { E.drag = { type: 'frame', start: p, cur: p }; return true; }
+  if (c?.name === 'draw') { E.drag = { type: 'free', pts: [p] }; return true; }
   if (c?.name === 'angle') { const r = sel1(); if (!r) return false; E.drag = { type: 'angle', start: p, moved: false }; return true; }
   if (c && needsAim()) { E.drag = { type: 'aim', start: p }; E.hover = aimPt(p); A.requestDraw(); return true; }
   if (c) return false;
@@ -701,6 +904,7 @@ function gripAt(sx, sy) {
 function move(p) {
   const d = E.drag; if (!d) return false;
   if (d.type === 'frame') { d.cur = p; A.requestDraw(); return true; }
+  if (d.type === 'free') { const l = d.pts[d.pts.length - 1]; if (Math.hypot(p.x - l.x, p.y - l.y) > 3) d.pts.push(p); A.requestDraw(); return true; }
   if (d.type === 'aim') { E.hover = aimPt(p); d.last = p; A.requestDraw(); return true; }
   if (!d.moved && Math.hypot(p.x - d.start.x, p.y - d.start.y) < 6) return true;
   if (!d.moved) {
@@ -709,9 +913,11 @@ function move(p) {
     const r = d.type === 'angle' ? sel1() : d.g.r;
     if (r.t === 'ln') { d.ln = byId(r.id); d.orig = { ...d.ln }; }
     else {
-      const e = editable(r); if (!e) { E.drag = null; return true; }
+      let e = editable(r); if (!e) { E.drag = null; return true; }
+      // «только эта стена»: отсоединяем — соседние стены не тянутся
+      if (E.single && d.type === 'grip') { const x = detach(e.it, e.k, d.g.type); if (!x?.it) { E.drag = null; return true; } e = x; }
       d.it = e.it; d.k = e.k; d.P0 = poly(e.it);
-      if (d.type === 'grip') d.g.r = { t: 'sk', id: e.it.id, k: e.k };
+      if (d.type === 'grip') { d.g.r = { t: 'sk', id: e.it.id, k: e.k }; E.sel = [d.g.r]; }
     }
   }
   if (d.ln) { // линия «Размер»: концы / целиком
@@ -730,6 +936,11 @@ function move(p) {
     const cur = angDeg(sub(other, piv));
     opRot(P, k, normA(ang - cur), E.anchor);
     E.dyn = { at: piv, text: `${fmtA(normA(ang))}°` };
+  } else if (d.g.type === 'm' && E.single) { // одна стена — двигается целиком, куда тянете
+    const w0 = A.screenToWorld(d.start.x, d.start.y), w = A.snap(p.x, p.y, null);
+    const dd = sub([w.x, w.y], [w0.x, w0.y]);
+    P.V = P.V.map((q) => add(q, dd)); P.L.forEach((l) => { l.dirty = true; if (l.lens != null) l.set = l.lens; });
+    E.dyn = { at: mul(add(P.V[0], P.V[1]), 0.5), text: `сдвиг ${A.fmt(len(dd) * A.unitM())} м` };
   } else if (d.g.type === 'm') {
     const m0 = mul(add(a, b), 0.5);
     const w = A.snap(p.x, p.y, null); A.S.snapSkip = null;
@@ -763,6 +974,7 @@ function up(p) {
     return true;
   }
   if (d.type === 'aim') { const c = E.cmd; if (c) cmdPoint(aimPt(p)); E.hover = null; A.draw(); return true; }
+  if (d.type === 'free') { d.pts.push(p); freehand(d.pts); sync(); A.draw(); return true; }
   if (!d.moved) { if (d.type === 'angle') return true; tap(p); return true; }
   if (d.type === 'angle') endCmd();
   if (d.it) E.last = d.it.id;
@@ -832,6 +1044,10 @@ function drawOverlay(c, v, pal) {
     if ((cmd.name === 'split' || cmd.name === 'bump') && sel1()) { const w = refWall(sel1()); if (w) { const t = Math.max(0, Math.min(1, projT(E.hover, w.a, w.b))); pill(c, s.x, s.y - 30, `от начала ${A.fmt(t * len(sub(w.b, w.a)) * A.unitM())} м`, '#e8590c'); } }
     // призрак переноса
     if ((cmd.name === 'move' || cmd.name === 'copy') && cmd.base) ghost(c, v, sub(E.hover, cmd.base));
+  }
+  if (E.drag?.type === 'free') {
+    c.strokeStyle = '#e11d48'; c.lineWidth = 5; c.lineCap = 'round'; c.lineJoin = 'round'; c.beginPath();
+    E.drag.pts.forEach((q, i) => (i ? c.lineTo(q.x, q.y) : c.moveTo(q.x, q.y))); c.stroke();
   }
   const fr = E.drag?.type === 'frame' ? E.drag : null;
   if (fr) {
@@ -924,7 +1140,13 @@ function sync() {
       if (c.step >= 1) opts.append(btn('⌨', () => A.keypad('м', (n) => takeNumber(n))));
     }
     if (c.name === 'len') opts.append(btn('⌨', () => A.keypad('м', (n) => takeNumber(n))));
-    if (!(c.name === 'line' && c.step === 1)) opts.append(btn(c.name === 'copy' || c.name === 'trim' || c.name === 'extend' || c.name === 'fillet' || c.name === 'offset' ? '✓ Готово' : '✕ Отмена', () => endCmd(), 'end'));
+    if (!(c.name === 'line' && c.step === 1)) opts.append(btn(c.name === 'copy' || c.name === 'draw' || c.name === 'trim' || c.name === 'extend' || c.name === 'fillet' || c.name === 'offset' ? '✓ Готово' : '✕ Отмена', () => endCmd(), 'end'));
+  }
+  if ((!c || c.name === 'draw') && E.post) {
+    const post = E.post;
+    opts.append(btn('⇄ Другая сторона', () => { E.post = null; A.doUndo(); placePath(post.path, post.meas, post.ends, !post.flip); sync(); }));
+    opts.append(btn('Отдельной линией', () => { E.post = null; A.doUndo(); placePath(post.path, post.meas, [null, null]); sync(); }));
+    opts.append(btn('✓', () => { E.post = null; sync(); }, 'end'));
   }
   // действия с выбранной стеной
   const ops = $('edOps'); ops.innerHTML = '';
@@ -1015,7 +1237,7 @@ function deleteSel() {
 function bindUI() {
   const cmds = $('edCmds'); if (!cmds) return;
   const list = [
-    ['frame', '⬚', 'Рамка'], ['line', '╱', 'Линия'], ['move', '✥', 'Перенести'], ['copy', '⧉', 'Копия'], ['rotate', '⟳', 'Повернуть'],
+    ['single', '🔗', 'Соседи'], ['draw', '✍', 'Дорисовать'], ['frame', '⬚', 'Рамка'], ['line', '╱', 'Линия'], ['move', '✥', 'Перенести'], ['copy', '⧉', 'Копия'], ['rotate', '⟳', 'Повернуть'],
     ['mirror', '⇋', 'Зеркало'], ['trim', '✂', 'Обрезать'], ['extend', '⇥', 'Удлинить'], ['fillet', '⌐', 'Сопряж.'], ['offset', '∥', 'Подобие'],
     ['dim', '↔', 'Размер'], ['all', '⛶', 'Всё'], ['undo', '↶', 'Отмена'], ['redo', '↷', 'Повтор'], ['exit', '✓', 'Выход'],
   ];
@@ -1024,13 +1246,20 @@ function bindUI() {
       if (name === 'line') { if (E.cmd?.name === 'line') finishLine(false); else startCmd('line'); return; }
       if (name === 'dim') { exit('line'); return; }
       if (name === 'all') { $('btnFit').click(); return; }
+      if (name === 'single') { E.single = !E.single; A.S.settings.edSingle = E.single; A.save(); syncSingle(); A.toast(E.single ? 'Тянется только эта стена — соседние стоят на месте' : 'Соседние стены тянутся вместе', true); return; }
       if (name === 'undo') { A.doUndo(); return; }
       if (name === 'redo') { A.doRedo(); return; }
       if (name === 'exit') { exit(); return; }
       if (E.cmd?.name === name) { endCmd(); return; }
       startCmd(name);
     }, name === 'exit' ? 'exit' : ''));
+    cmds.lastChild.dataset.cmd = name;
   }
+}
+function syncSingle() {
+  const b = [...$('edCmds').children].find((x) => x.dataset.cmd === 'single'); if (!b) return;
+  b.innerHTML = E.single ? '<b>✂</b>Одна' : '<b>🔗</b>Соседи';
+  b.classList.toggle('on', !!E.single);
 }
 let prevTool = 'walls';
 function enter() {
@@ -1058,5 +1287,6 @@ function exit(to) {
 export function initEditor(api) {
   A = api;
   bindUI();
+  E.single = !!A.S.settings.edSingle; syncSingle();
   return { E, tap, down, move, up, measure: takeNumber, draw: drawOverlay, sync, enter, exit, cancelDrag: () => { E.drag = null; E.dyn = null; }, cleanSel: () => { cleanSel(); E.cmd = null; sync(); } };
 }
