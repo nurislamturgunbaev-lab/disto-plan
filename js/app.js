@@ -1,12 +1,12 @@
-import { Disto } from './disto.js?v=3.2.0';
-import { DxfWriter } from './dxf.js?v=3.2.0';
-import { buildWalls, asBuilt } from './walls.js?v=3.2.0';
-import { canvasesToPdf } from './pdf.js?v=3.2.0';
-import { zipOne, zipMany } from './zip.js?v=3.2.0';
-import { initEditor } from './editor.js?v=3.2.0';
+import { Disto } from './disto.js?v=3.2.1';
+import { DxfWriter } from './dxf.js?v=3.2.1';
+import { buildWalls, asBuilt } from './walls.js?v=3.2.1';
+import { canvasesToPdf } from './pdf.js?v=3.2.1';
+import { zipOne, zipMany } from './zip.js?v=3.2.1';
+import { initEditor } from './editor.js?v=3.2.1';
 let ED = null; // редактор линий «как в AutoCAD»
 
-const VERSION = '3.2.0';
+const VERSION = '3.2.1';
 const EMPTY_PLAN = () => ({ name: 'Проект', unit: 'cm', blocks: [] });
 // если страница и скрипт из разных версий (кэш браузера) — недостающий элемент не роняет приложение
 const $missing = new Map();
@@ -4136,7 +4136,7 @@ async function loadPlanFile(file) {
     }
     else {
       busy(true, 'Загрузка модуля DWG (один раз, ~8 МБ)…');
-      const { parseCadFile } = await import('./cad.js?v=3.2.0');
+      const { parseCadFile } = await import('./cad.js?v=3.2.1');
       busy(true, 'Разбор чертежа и поиск блоков…');
       plan = await parseCadFile(await file.arrayBuffer(), file.name, BASE);
     }

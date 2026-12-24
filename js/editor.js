@@ -265,18 +265,40 @@ function detach(it, k, mode) {
 }
 
 /* ---------- врезать линию в комнату: от стены до стены, лишнее убрать ---------- */
-/** ближайшая стена замкнутой комнаты (своей или чертежа) к точке экрана */
-function roomWallAt(sx, sy, tol = 34) {
-  let best = null, bd = tol;
-  const consider = (r, a, b) => {
+/** стены замкнутых комнат рядом с точкой экрана: комната → ближайшая её стена */
+function roomWallsAt(sx, sy, tol) {
+  const m = new Map();
+  const consider = (room, r, a, b) => {
     const pa = A.w2s(a[0], a[1]), pb = A.w2s(b[0], b[1]);
     const d = A.distSeg(sx, sy, pa.x, pa.y, pb.x, pb.y);
-    if (d < bd) { bd = d; best = { r, a, b, room: r.t === 'sk' ? 'sk:' + r.id : 'dw:' + A.wallsOf().byKey.get(r.key).room }; }
+    if (d < tol && !(m.get(room)?.d <= d)) m.set(room, { r, a, b, room, d });
   };
-  for (const it of items()) if (it.kind === 'sketch' && it.closed && it.pts?.length >= 6) { const P = poly(it); for (let k = 0; k < wcount(P); k++) { const [a, b] = wp(P, k); consider({ t: 'sk', id: it.id, k }, a, b); } }
-  if (A.hasDrawing()) for (const q of A.wallsOf().segs) { const W = A.wallsOf(); const rm = W.rooms.find((r) => r.no === q.room); if (rm?.closed) consider({ t: 'dw', key: q.key }, [q.ax, q.ay], [q.bx, q.by]); }
-  return best;
+  for (const it of items()) if (it.kind === 'sketch' && it.closed && it.pts?.length >= 6) { const P = poly(it); for (let k = 0; k < wcount(P); k++) { const [a, b] = wp(P, k); consider('sk:' + it.id, { t: 'sk', id: it.id, k }, a, b); } }
+  if (A.hasDrawing()) for (const rm of A.wallsOf().rooms) if (rm.closed) for (const q of rm.segs) consider('dw:' + rm.no, { t: 'dw', key: q.key }, [q.ax, q.ay], [q.bx, q.by]);
+  return m;
 }
+/** стены у начала и конца линии; если есть комната, общая для обоих концов, — берём её (стены соседних комнат идут рядом) */
+function endWalls(p0, p1, tol = 34) {
+  const m0 = roomWallsAt(p0.x, p0.y, tol), m1 = roomWallsAt(p1.x, p1.y, tol);
+  let best = null, bd = Infinity;
+  for (const [room, w] of m0) { const u = m1.get(room); if (u && w.d + u.d < bd) { bd = w.d + u.d; best = [w, u]; } }
+  const near = (m) => [...m.values()].sort((x, y) => x.d - y.d)[0] || null;
+  return best || [near(m0), near(m1)];
+}
+/** углы комнат рядом с точкой экрана, ближние — первыми; own — только этой комнаты */
+function cornersAt(sx, sy, tol, own) {
+  if (!A.S.settings.snap) return []; // «ПРИВ» выключена
+  const out = [];
+  const consider = (room, q) => {
+    if (own && room !== own) return;
+    const c = A.w2s(q[0], q[1]), d = Math.hypot(c.x - sx, c.y - sy);
+    if (d <= tol) out.push({ q: q.slice(), d, room });
+  };
+  for (const it of items()) if (it.kind === 'sketch' && it.pts?.length >= 4) for (const q of poly(it).V) consider('sk:' + it.id, q);
+  if (A.hasDrawing()) for (const rm of A.wallsOf().rooms) for (const q of rm.segs) { consider('dw:' + rm.no, [q.ax, q.ay]); if (!rm.closed) consider('dw:' + rm.no, [q.bx, q.by]); }
+  return out.sort((x, y) => x.d - y.d);
+}
+const CORNER_PX = 24; // как близко к углу палец «прилипает»
 /** положение точки на контуре: стена и доля */
 function locate(P, pt) {
   let best = null, bd = Infinity;
@@ -293,47 +315,42 @@ function arcLen(P, A0, B0) { // вперёд по контуру от A до B
   for (let k = (A0.k + 1) % n; k !== B0.k; k = (k + 1) % n) s += L(k);
   return s + B0.t * L(B0.k);
 }
+/** кусок контура вперёд от A0 до B0: точки между ними и стены (нетронутые стены сохраняют замер) */
+function keepArc(P, A0, B0) {
+  const n = P.V.length, V = [], L = [], whole0 = A0.t < 1e-6, whole1 = B0.t > 1 - 1e-6;
+  const part = (k, whole) => (whole ? P.L[k] : { dirty: true, src: k });
+  if (A0.k === B0.k && B0.t >= A0.t) return { V, L: [part(A0.k, whole0 && whole1)] };
+  L.push(part(A0.k, whole0));
+  for (let k = (A0.k + 1) % n; ; k = (k + 1) % n) {
+    V.push(P.V[k].slice());
+    if (k === B0.k) break;
+    L.push(P.L[k]);
+  }
+  L.push(part(B0.k, whole1));
+  return { V, L };
+}
 /** вставить путь path (мировые точки от стены до стены) в замкнутую комнату; убрать короткую часть контура (flip — другую) */
 function spliceRoom(it, path, flip, meas) {
-  const P = poly(it), n = P.V.length;
+  const P = poly(it);
   const A0 = locate(P, path[0]), B0 = locate(P, path[path.length - 1]);
   const inner = path.slice(1, -1).map((q) => q.slice());
-  const a1 = arcLen(P, A0, B0), a2 = arcLen(P, B0, A0);
-  let removeFwd = a1 <= a2; if (flip) removeFwd = !removeFwd;
-  const V = [], L = [];
-  const NEW = (i) => ({ dirty: true, set: meas?.[i] ?? undefined });
-  if (removeFwd) { // оставить B → … → A
-    V.push(A0.q.slice(), ...inner, B0.q.slice()); for (let i = 0; i <= inner.length; i++) L.push(NEW(i));
-    L.push({ dirty: true, src: B0.k });
-    for (let k = (B0.k + 1) % n, guard = 0; guard < n; k = (k + 1) % n, guard++) {
-      V.push(P.V[k].slice());
-      if (k === A0.k) break;
-      L.push(P.L[k]);
-    }
-    L.push({ dirty: true, src: A0.k });
-    if (A0.k === B0.k && B0.t >= A0.t) { /* та же стена: обход полный — уже учтён */ }
-  } else { // оставить A → … → B, путь обратно
-    V.push(A0.q.slice()); L.push({ dirty: true, src: A0.k });
-    for (let k = (A0.k + 1) % n, guard = 0; guard < n; k = (k + 1) % n, guard++) {
-      V.push(P.V[k].slice());
-      if (k === B0.k) break;
-      L.push(P.L[k]);
-    }
-    L.push({ dirty: true, src: B0.k });
-    V.push(B0.q.slice(), ...inner.slice().reverse()); for (let i = 0; i <= inner.length; i++) L.push(NEW(inner.length - i));
-  }
-  // точки, совпавшие с углами, — убрать (стена нулевой длины)
+  let removeFwd = arcLen(P, A0, B0) <= arcLen(P, B0, A0); if (flip) removeFwd = !removeFwd;
+  const NEW = inner.concat([0]).map((_, i) => ({ dirty: true, set: meas?.[i] ?? undefined }));
+  let V, L;
+  if (removeFwd) { const K = keepArc(P, B0, A0); V = [A0.q.slice(), ...inner, B0.q.slice(), ...K.V]; L = [...NEW, ...K.L]; }
+  else { const K = keepArc(P, A0, B0); V = [A0.q.slice(), ...K.V, B0.q.slice(), ...inner.reverse()]; L = [...K.L, ...NEW.reverse()]; }
+  // точки, совпавшие с углами, — убрать (стена нулевой длины): точку i вместе с её стеной i → i+1
   const eps = 0.001 / A.unitM();
   for (let i = 0; i < V.length && V.length > 3;) {
-    const j = (i + 1) % V.length;
-    if (len(sub(V[i], V[j])) < eps) { V.splice(j, 1); L.splice(i, 1); if (j === 0) { /* сдвиг начала */ } } else i++;
+    if (len(sub(V[i], V[(i + 1) % V.length])) < eps) { V.splice(i, 1); L.splice(i, 1); } else i++;
   }
+  const hasOpen = (l) => l.src != null && A.S.items.some((o) => o.kind === 'open' && o.key === `sk:${it.id}:${l.src}`);
   // соседние стены на одной прямой и обе без замера — в одну стену
   for (let i = 0; V.length > 3 && i < V.length;) {
     const h = (i - 1 + V.length) % V.length, j = (i + 1) % V.length;
     const d1 = sub(V[i], V[h]), d2 = sub(V[j], V[i]);
     const free = (l) => l.set == null && (l.dirty || l.lens == null);
-    if (Math.abs(crs(unit(d1), unit(d2))) < 0.01 && dot(d1, d2) > 0 && free(L[h]) && free(L[i])) { V.splice(i, 1); L.splice(i, 1); L[(i - 1 + L.length) % L.length] = { dirty: true, src: L[h]?.src }; }
+    if (Math.abs(crs(unit(d1), unit(d2))) < 0.01 && dot(d1, d2) > 0 && free(L[h]) && free(L[i]) && !hasOpen(L[i])) { V.splice(i, 1); L.splice(i, 1); L[(i - 1 + L.length) % L.length] = { dirty: true, src: L[h]?.src }; }
     else i++;
   }
   if (V.length !== L.length) return false;
@@ -372,8 +389,23 @@ function freehand(spts) {
     if (dm < eps) return [a, b];
     return rdp(pts.slice(0, idx + 1), eps).slice(0, -1).concat(rdp(pts.slice(idx), eps));
   };
+  let [sa, sb] = endWalls(spts[0], spts[spts.length - 1]);
+  // прошли через угол комнаты и увели палец дальше, не к стене, — линия заканчивается (или начинается) в этом углу
+  const cutAt = (pts, room) => {
+    let bi = -1, bd = CORNER_PX;
+    for (let i = pts.length - 1; i > 0; i--) {
+      if (Math.hypot(pts[i].x - pts[0].x, pts[i].y - pts[0].y) < CORNER_PX * 2) continue;
+      const c = cornersAt(pts[i].x, pts[i].y, CORNER_PX, room)[0];
+      if (c && c.d < bd) { bd = c.d; bi = i; } else if (bi >= 0 && !c) break;
+    }
+    return bi > 0 ? pts.slice(0, bi + 1) : null;
+  };
+  if (!(sa && sb && sa.room === sb.room)) {
+    const q = sa && cutAt(spts, sa.room), r = !q && sb && cutAt(spts.slice().reverse(), sb.room);
+    if (q) spts = q; else if (r) spts = r.reverse();
+  }
+  [sa, sb] = endWalls(spts[0], spts[spts.length - 1]);
   const sp = rdp(spts, 16);
-  const sa = roomWallAt(sp[0].x, sp[0].y), sb = roomWallAt(sp[sp.length - 1].x, sp[sp.length - 1].y);
   const W = sp.map((q) => { const w = A.screenToWorld(q.x, q.y); return [w.x, w.y]; });
   const ref = sa ? angDeg(sub(sa.b, sa.a)) : sb ? angDeg(sub(sb.b, sb.a)) : 0;
   const snapAng = (ang) => { const rel = normA(ang - ref), r90 = Math.round(rel / 90) * 90; return ref + (Math.abs(rel - r90) <= 22 ? r90 : Math.round(rel / 45) * 45); };
@@ -382,8 +414,8 @@ function freehand(spts) {
   for (let i = 1; i < W.length; i++) {
     const d = snapAng(angDeg(sub(W[i], W[i - 1]))), mid = mul(add(W[i], W[i - 1]), 0.5), l = len(sub(W[i], W[i - 1]));
     const last = segs[segs.length - 1];
-    if (last && Math.abs(normA(last.d - d)) < 1) { const tl = last.l + l; last.mid = add(mul(last.mid, last.l / tl), mul(mid, l / tl)); last.l = tl; continue; }
-    segs.push({ d, mid, l });
+    if (last && Math.abs(normA(last.d - d)) < 1) { const tl = last.l + l; last.mid = add(mul(last.mid, last.l / tl), mul(mid, l / tl)); last.l = tl; last.v = add(last.v, sub(W[i], W[i - 1])); continue; }
+    segs.push({ d, mid, l, v: sub(W[i], W[i - 1]), p: sp[i - 1] }); // p — где палец повернул
   }
   const dir = (d) => [Math.cos((d * Math.PI) / 180), Math.sin((d * Math.PI) / 180)];
   const onWall = (w, p0, d) => { const X = inter(w.a, sub(w.b, w.a), p0, d); if (!X) return null; const t = Math.max(0, Math.min(1, projT(X, w.a, w.b))); return add(w.a, mul(sub(w.b, w.a), t)); };
@@ -392,11 +424,48 @@ function freehand(spts) {
   const along = (w, sg) => Math.abs(Math.sin(((sg.d - angDeg(sub(w.b, w.a))) * Math.PI) / 180)) < 0.2;
   if (sa && along(sa, segs[0])) { const t = projT(segs[0].mid, sa.a, sa.b); segs[0].mid = add(sa.a, mul(sub(sa.b, sa.a), t)); }
   if (sb && along(sb, segs[segs.length - 1])) { const g = segs[segs.length - 1], t = projT(g.mid, sb.a, sb.b); g.mid = add(sb.a, mul(sub(sb.b, sb.a), t)); }
-  const path = [];
-  path.push((sa && (onWall(sa, segs[0].mid, dir(segs[0].d)) || proj(sa, W[0]))) || W[0]);
-  for (let i = 1; i < segs.length; i++) path.push(inter(segs[i - 1].mid, dir(segs[i - 1].d), segs[i].mid, dir(segs[i].d)) || W[i]);
-  const ls = segs[segs.length - 1];
-  path.push((sb && (onWall(sb, ls.mid, dir(ls.d)) || proj(sb, W[W.length - 1]))) || W[W.length - 1]);
+  const build = () => {
+    const N = segs.length, ls = segs[N - 1], path = [];
+    path.push((sa && (onWall(sa, segs[0].mid, dir(segs[0].d)) || proj(sa, W[0]))) || W[0]);
+    for (let i = 1; i < N; i++) path.push(inter(segs[i - 1].mid, dir(segs[i - 1].d), segs[i].mid, dir(segs[i].d)) || segs[i].mid);
+    path.push((sb && (onWall(sb, ls.mid, dir(ls.d)) || proj(sb, W[W.length - 1]))) || W[W.length - 1]);
+    return path;
+  };
+  let path = build();
+  // привязка к углам: повороты и концы рядом с углом комнаты встают точно в угол, стены проходят через него
+  const own = sa && sb && sa.room === sb.room ? sa.room : null, last = path.length - 1;
+  const cand = path.map((q, i) => {
+    const s = A.w2s(q[0], q[1]), end = i === 0 ? sa : i === last ? sb : null;
+    if (i === 0 || i === last) { // конец: сначала — где был палец, потом — куда пришла выпрямленная стена
+      const f = i === 0 ? spts[0] : spts[spts.length - 1], l = cornersAt(f.x, f.y, CORNER_PX, end?.room);
+      return l.length ? l : cornersAt(s.x, s.y, CORNER_PX, end?.room);
+    }
+    const t = segs[i].p, mine = own ? cornersAt(t.x, t.y, CORNER_PX, own) : [];
+    return mine.length ? mine : cornersAt(t.x, t.y, 10); // чужие углы — только если попали почти точно
+  });
+  const C = cand.map((l) => l[0]?.q || null);
+  segs.forEach((g, i) => {
+    const dev = (a, b) => Math.abs(normA(angDeg(sub(b, a)) - g.d));
+    if (C[i] && C[i + 1]) {
+      if (len(sub(C[i + 1], C[i])) * A.unitM() < 0.001) return;
+      if (dev(C[i], C[i + 1]) > 0.5) { const alt = cand[i + 1].find((c) => dev(C[i], c.q) <= 0.5); if (alt) C[i + 1] = alt.q; } // из соседних углов — тот, до которого стена ровная
+      g.mid = C[i]; g.d = angDeg(sub(C[i + 1], C[i]));
+    } else if (C[i] || C[i + 1]) {
+      g.mid = C[i] || C[i + 1];
+      // наискось к углу: угол наклона — как нарисовано, а не ровно 45°
+      const raw = angDeg(g.v), skew = Math.abs(((((g.d - ref) % 90) + 90) % 90) - 45) < 1;
+      if (skew && Math.abs(normA(raw - g.d)) > 8) g.d = raw;
+    }
+    else if (own) { // стена прошла через угол серединой
+      const a = A.w2s(path[i][0], path[i][1]), b = A.w2s(path[i + 1][0], path[i + 1][1]), m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, half = Math.hypot(b.x - a.x, b.y - a.y) / 2;
+      let bd = 14, hit = null;
+      for (const c of cornersAt(m.x, m.y, half, own)) { const q = A.w2s(c.q[0], c.q[1]), d = A.distSeg(q.x, q.y, a.x, a.y, b.x, b.y); if (d < bd) { bd = d; hit = c.q; } }
+      if (hit) g.mid = hit;
+    }
+  });
+  path = build().map((q, i) => (C[i] ? C[i].slice() : q));
+  path = path.filter((q, i) => i === 0 || len(sub(q, path[i - 1])) * A.unitM() >= 0.001);
+  if (path.length < 2) { A.toast('Слишком коротко — нарисуйте от стены до стены', true); return; }
   placePath(path, null, [sa, sb]);
 }
 
@@ -580,7 +649,7 @@ function cmdPoint(p) {
     // дошли до стены той же комнаты, откуда начали, — врезаем сразу
     if (c.pts.length >= 2) {
       const s0 = A.w2s(c.pts[0][0], c.pts[0][1]), s1 = A.w2s(p[0], p[1]);
-      const sa = roomWallAt(s0.x, s0.y, 8), sb = roomWallAt(s1.x, s1.y, 8);
+      const [sa, sb] = endWalls(s0, s1, 8);
       if (sa && sb && sa.room === sb.room) { const pts = c.pts.map((q) => q.slice()), meas = c.meas.slice(); endCmd(); placePath(pts, meas, [sa, sb]); return; }
     }
     sync(); A.draw(); return;
@@ -612,7 +681,7 @@ function finishLine(closed) {
   if (!c || c.pts.length < 2) { endCmd(); return; }
   if (!closed) {
     const s0 = A.w2s(c.pts[0][0], c.pts[0][1]), l = c.pts[c.pts.length - 1], s1 = A.w2s(l[0], l[1]);
-    const ends = [roomWallAt(s0.x, s0.y, 8), roomWallAt(s1.x, s1.y, 8)];
+    const ends = endWalls(s0, s1, 8);
     const pts = c.pts.map((q) => q.slice()), meas = c.meas.slice();
     endCmd(); placePath(pts, meas, ends); return;
   }
@@ -1048,6 +1117,12 @@ function drawOverlay(c, v, pal) {
   if (E.drag?.type === 'free') {
     c.strokeStyle = '#e11d48'; c.lineWidth = 5; c.lineCap = 'round'; c.lineJoin = 'round'; c.beginPath();
     E.drag.pts.forEach((q, i) => (i ? c.lineTo(q.x, q.y) : c.moveTo(q.x, q.y))); c.stroke();
+    // угол, к которому сейчас прилипнет линия
+    const dp = E.drag.pts, home = [...roomWallsAt(dp[0].x, dp[0].y, 34).values()].sort((x, y) => x.d - y.d)[0]?.room;
+    for (const q of dp.length > 1 ? [dp[0], dp[dp.length - 1]] : dp) {
+      const k = cornersAt(q.x, q.y, CORNER_PX, home)[0]; if (!k) continue;
+      const m = A.w2s(k.q[0], k.q[1], v); c.strokeStyle = '#e8590c'; c.lineWidth = 3; c.strokeRect(m.x - 9, m.y - 9, 18, 18);
+    }
   }
   const fr = E.drag?.type === 'frame' ? E.drag : null;
   if (fr) {
