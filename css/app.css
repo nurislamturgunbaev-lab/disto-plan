@@ -614,3 +614,8 @@ body.focus .edBar:not([hidden]) { display: flex !important; }
 #lastBox.front::after { content: 'СПЕРЕДИ'; position: absolute; left: 10px; bottom: 4px; font-size: 10px; font-weight: 800; color: #dc2626; }
 
 .edCmds button.on { background: #fff1e6; color: #c2410c; box-shadow: inset 0 0 0 2px #fdba74; }
+
+/* «Назад» закреплена слева, «Выход» — справа: листать не нужно */
+.edCmds button[data-cmd=undo], .edCmds button[data-cmd=exit] { position: sticky; z-index: 2; }
+.edCmds button[data-cmd=undo] { left: 0; background: var(--top); color: #fff; box-shadow: 6px 0 0 var(--card); }
+.edCmds button[data-cmd=exit] { right: 0; box-shadow: -6px 0 0 var(--card); }
